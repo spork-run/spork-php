@@ -367,4 +367,57 @@ final class SporkClientTest extends TestCase
             @unlink($flagFile);
         }
     }
+
+    public function testEphyraParity503RetryAfterStrictWebhookAndCrlfGuards(): void
+    {
+        foreach (["spork_live_abc\r\nX-Evil: 1", "spork_live_abc\0null"] as $badKey) {
+            try {
+                new SporkClient(apiKey: $badKey);
+                $this->fail('Expected InvalidArgumentException for control chars in apiKey');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('control characters', $e->getMessage());
+            }
+        }
+        try {
+            new SporkClient(apiKey: 'spork_live_abc', baseUrl: "https://api.spork.run\r\n");
+            $this->fail('Expected InvalidArgumentException for control chars in baseUrl');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('control characters', $e->getMessage());
+        }
+
+        $calls = 0;
+        $start = microtime(true);
+        $client = new SporkClient(
+            apiKey: 'spork_live_abc',
+            maxRetries: 2,
+            transport: static function () use (&$calls): array {
+                $calls++;
+
+                return [
+                    'status' => 503,
+                    'headers' => ['retry-after' => '86400'],
+                    'body' => '{"error":"service_maintenance","message":"maintenance"}',
+                ];
+            }
+        );
+        try {
+            $client->getBalance();
+            $this->fail('Expected 503 SporkApiException');
+        } catch (SporkApiException $e) {
+            $this->assertSame(503, $e->status);
+            $this->assertSame(86400, $e->retryAfterSeconds);
+        }
+        $this->assertSame(1, $calls);
+        $this->assertLessThan(2.0, microtime(true) - $start);
+
+        $secret = 'whsec_strict';
+        $ts = 1760000000;
+        $body = '{"event":"job.succeeded"}';
+        $sig = hash_hmac('sha256', "{$ts}.{$body}", $secret);
+        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},t={$ts},v1={$sig}", $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, "t=bad,t={$ts},v1={$sig}", $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, "t=+{$ts},v1={$sig}", $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, "t=99999999999999999999999,v1={$sig}", $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, "t=0,v1={$sig}", $secret, 300, 0));
+    }
 }

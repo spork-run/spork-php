@@ -44,9 +44,15 @@ final class SporkClient implements SporkClientInterface
         ?callable $transport = null,
     ) {
         $rawKey = $apiKey ?? (getenv('SPORK_API_KEY') !== false ? (string) getenv('SPORK_API_KEY') : '');
-        $trimmedKey = trim($rawKey);
+        $trimmedKey = trim($rawKey, " \t");
         if ($trimmedKey === '') {
             throw new InvalidArgumentException('SporkClient requires a non-empty apiKey (or SPORK_API_KEY env var).');
+        }
+        if (preg_match('/[\x00-\x1f\x7f]/', $trimmedKey) === 1) {
+            throw new InvalidArgumentException('SporkClient apiKey must not contain control characters.');
+        }
+        if (preg_match('/[\x00-\x1f\x7f]/', $baseUrl) === 1) {
+            throw new InvalidArgumentException('SporkClient baseUrl must not contain control characters.');
         }
         $trimmedBase = rtrim(trim($baseUrl), '/');
         $scheme = parse_url($trimmedBase, PHP_URL_SCHEME);
@@ -258,7 +264,7 @@ final class SporkClient implements SporkClientInterface
                 return $last;
             }
             $retryAfter = self::parseRetryAfter($last['headers']['retry-after'] ?? null);
-            if ($status === 429 && $retryAfter !== null && $retryAfter > 30) {
+            if ($retryAfter !== null && $retryAfter > 30) {
                 return $last;
             }
             $jitterUs = random_int(0, 400_000);

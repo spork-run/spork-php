@@ -31,8 +31,15 @@ final class Webhook
             }
             $k = trim(substr($part, 0, $eq));
             $v = trim(substr($part, $eq + 1));
-            if ($k === 't' && ctype_digit($v)) {
-                $ts = (int) $v;
+            if ($k === 't') {
+                if ($ts !== null || !ctype_digit($v)) {
+                    return false;
+                }
+                $parsed = filter_var($v, FILTER_VALIDATE_INT);
+                if ($parsed === false || $parsed <= 0) {
+                    return false;
+                }
+                $ts = $parsed;
             } elseif ($k === 'v1' && preg_match('/^[0-9a-fA-F]{64}$/', $v) === 1 && count($signatures) < 5) {
                 $signatures[] = strtolower($v);
             }
