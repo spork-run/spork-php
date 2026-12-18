@@ -1,6 +1,8 @@
 # spork-run/spork-php
 
-Official zero-dependency PHP SDK for the [Spork API](https://spork.run): 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
+Zero-dependency PHP 8.1+ SDK for the [Spork API](https://spork.run): **HTML to PDF invoices**, **website screenshots**, **background removal**, **WebP/AVIF image optimization and upscaling**, **URL to Markdown and JSON extraction**, **Whisper audio transcription (SRT/VTT)**, and **FLUX.2 image generation** on one prepaid credit balance.
+
+No Chromium, Node.js, `wkhtmltopdf`, or ImageMagick required on your PHP server. Works cleanly with Laravel, Symfony, and WordPress with zero Guzzle or PSR-7 version conflicts.
 
 - **Zero third-party dependencies**: PHP 8.1+ with `ext-curl` and `ext-json`.
 - **DI-friendly & drop-in transport**: `SporkClient` implements `SporkClientInterface` for Laravel/Symfony injection and testing; pass a custom `$transport` callable for Guzzle, Symfony HttpClient, or Laravel HTTP.
@@ -61,6 +63,21 @@ $event = Webhook::parseEvent(
 );
 ```
 
+## All 8 Tools & Helpers
+
+| Capability | Methods | Endpoint | Cost |
+| :--- | :--- | :--- | :--- |
+| Website screenshots | `screenshot`, `screenshotBinary` | `POST /v1/screenshot` | 1 credit ($0.005) |
+| URL & document to Markdown (RAG) | `urlToMarkdown` | `POST /v1/markdown` | 1 credit ($0.005) |
+| Structured JSON extraction | `urlToJson` | `POST /v1/extract` | 5 credits ($0.025) |
+| HTML / URL to PDF invoices | `htmlToPdf`, `htmlToPdfBinary` | `POST /v1/pdf` | 1 credit ($0.005) |
+| Background removal (BiRefNet) | `removeBackground`, `removeBackgroundBinary`, `removeBackgroundFile`, `removeBackgroundFileBinary` | `POST /v1/bg-remove` | 1 credit ($0.005) |
+| Image transform, WebP/AVIF & 2x upscale | `imageTransform`, `imageTransformBinary`, `imageTransformFile`, `imageTransformFileBinary` | `POST /v1/image` | 1 credit ($0.005) |
+| Audio transcription (Whisper, SRT/VTT) | `transcribe`, `transcribeRaw`, `transcribeFile`, `transcribeFileRaw` | `POST /v1/transcribe` | 1 credit/min ($0.30/hr) |
+| FLUX.2 image generation & editing | `generateImage`, `generateImageBinary` | `POST /v1/image-generate` | from 2 credits ($0.01) |
+
+Account, jobs & webhooks (0 credits): `getBalance`, `estimateCost`, `listJobs`, `getJob`, `deleteJob`, `downloadJob`, `getUsage`, `getBillingPacks`, `getWebhookSecret`, `rotateWebhookSecret`, `testWebhook`, `listWebhookDeliveries`.
+
 ## Security & Supply Chain
 
 - **Zero third-party Composer packages**: Plain PSR-4 PHP source using `ext-curl` and `ext-json` only. No install scripts and no telemetry.
@@ -68,6 +85,7 @@ $event = Webhook::parseEvent(
 
 ## Links
 
+- PHP SDK Guide: https://spork.run/sdk/php
 - Docs & Quickstart: https://spork.run/docs/quickstart
 - Pricing: https://spork.run/pricing
 - OpenAPI 3.1 Spec: https://api.spork.run/openapi.json
