@@ -248,12 +248,15 @@ final class SporkClientTest extends TestCase
         $ts = 1760000000;
         $sig = hash_hmac('sha256', $ts . '.' . $body, $secret);
 
-        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 5));
+        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 300));
+        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts - 300));
+        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1=" . strtoupper($sig), $secret, 300, $ts));
         $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1=" . str_repeat('0', 64) . ",v1={$sig}", $secret, 300, $ts + 5));
         $tooMany = "t={$ts}," . str_repeat('v1=' . str_repeat('0', 64) . ',', 5) . "v1={$sig}";
         $this->assertFalse(Webhook::verifySignature($body, $tooMany, $secret, 300, $ts + 5));
         $this->assertFalse(Webhook::verifySignature($body . ' ', "t={$ts},v1={$sig}", $secret, 300, $ts + 5));
-        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 500));
+        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 301));
+        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts - 301));
 
         $fuzz = ['', 't=', 'v1=zz', 't=abc,v1=deadbeef', "t=-1,v1={$sig}", "t={$ts},v2={$sig}"];
         for ($i = 0; $i < 200; $i++) {
@@ -298,5 +301,67 @@ final class SporkClientTest extends TestCase
 
         $client->getJob('job/../../admin');
         $this->assertStringEndsWith('/v1/jobs/job%2F..%2F..%2Fadmin', $seenUrl);
+    }
+
+    public function testRealCurlTransportRefuses302RedirectWithoutLeakingAuth(): void
+    {
+        $sock = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertNotFalse($sock, "Unable to allocate port: {$errstr}");
+        $name = stream_socket_get_name($sock, false);
+        fclose($sock);
+        $port = (int) explode(':', (string) $name)[1];
+
+        $flagFile = sys_get_temp_dir() . '/spork_php_trap_' . bin2hex(random_bytes(6));
+        $routerFile = sys_get_temp_dir() . '/spork_php_router_' . bin2hex(random_bytes(6)) . '.php';
+        $routerCode = sprintf(
+            '<?php if (($_SERVER["REQUEST_URI"] ?? "") === "/steal") { file_put_contents(%s, "LEAKED"); http_response_code(200); echo "leaked"; exit; } http_response_code(302); header("Location: http://127.0.0.1:%d/steal"); echo "Found";',
+            var_export($flagFile, true),
+            $port
+        );
+        file_put_contents($routerFile, $routerCode);
+
+        $proc = proc_open(
+            [PHP_BINARY, '-S', "127.0.0.1:{$port}", $routerFile],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($proc);
+        try {
+            $ready = false;
+            for ($i = 0; $i < 80; $i++) {
+                $conn = @fsockopen('127.0.0.1', $port, $e1, $e2, 0.1);
+                if ($conn !== false) {
+                    fclose($conn);
+                    $ready = true;
+                    break;
+                }
+                usleep(25_000);
+            }
+            $this->assertTrue($ready, 'Built-in PHP loopback server failed to start.');
+
+            // No custom transport: exercises real curlTransport (CURLOPT_FOLLOWLOCATION => false)
+            $realClient = new SporkClient(
+                apiKey: 'spork_live_secret_do_not_leak',
+                baseUrl: "http://127.0.0.1:{$port}",
+                maxRetries: 2
+            );
+            try {
+                $realClient->getBalance();
+                $this->fail('Expected 302 SporkApiException from real cURL transport');
+            } catch (SporkApiException $e) {
+                $this->assertSame(302, $e->status);
+            }
+            $this->assertFileDoesNotExist($flagFile, 'cURL followed 302 redirect and leaked Authorization header!');
+        } finally {
+            foreach ($pipes as $p) {
+                if (is_resource($p)) {
+                    fclose($p);
+                }
+            }
+            proc_terminate($proc);
+            proc_close($proc);
+            @unlink($routerFile);
+            @unlink($flagFile);
+        }
     }
 }
