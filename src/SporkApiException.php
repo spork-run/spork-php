@@ -21,4 +21,19 @@ final class SporkApiException extends RuntimeException
     ) {
         parent::__construct(sprintf('[%d %s] %s', $status, $errorCode, $message), $status);
     }
+
+    public function isRetryable(): bool
+    {
+        return in_array($this->status, [429, 502, 503, 504], true);
+    }
+
+    public function isRateLimited(): bool
+    {
+        return $this->status === 429;
+    }
+
+    public function isInsufficientCredits(): bool
+    {
+        return $this->status === 402;
+    }
 }

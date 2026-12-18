@@ -36,16 +36,17 @@ final class SporkClient
      * @param callable(string, string, array<string, string>, ?string, float): array{status: int, headers: array<string, string>, body: string}|null $transport
      */
     public function __construct(
-        string $apiKey,
+        ?string $apiKey = null,
         string $baseUrl = Constants::DEFAULT_BASE_URL,
         float $timeoutSeconds = 60.0,
         int $maxRetries = 2,
         bool $autoIdempotencyKey = false,
         ?callable $transport = null,
     ) {
-        $trimmedKey = trim($apiKey);
+        $rawKey = $apiKey ?? (getenv('SPORK_API_KEY') !== false ? (string) getenv('SPORK_API_KEY') : '');
+        $trimmedKey = trim($rawKey);
         if ($trimmedKey === '') {
-            throw new InvalidArgumentException('SporkClient requires a non-empty apiKey.');
+            throw new InvalidArgumentException('SporkClient requires a non-empty apiKey (or SPORK_API_KEY env var).');
         }
         $trimmedBase = rtrim(trim($baseUrl), '/');
         $scheme = parse_url($trimmedBase, PHP_URL_SCHEME);
@@ -77,6 +78,53 @@ final class SporkClient
             substr($hex, 16, 4),
             substr($hex, 20, 12)
         );
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     * @return array{contentType: string, body: string}
+     */
+    private static function encodeMultipart(
+        string $fileField,
+        string $fileBytes,
+        string $filename,
+        string $fileContentType,
+        array $fields,
+        string $mode,
+    ): array {
+        $boundary = 'spork-' . bin2hex(random_bytes(16));
+        $safeName = str_replace(['"', "\r", "\n"], '', $filename);
+        if ($safeName === '') {
+            $safeName = 'upload';
+        }
+        $parts = [];
+        $parts[] = "--{$boundary}\r\n"
+            . "Content-Disposition: form-data; name=\"{$fileField}\"; filename=\"{$safeName}\"\r\n"
+            . "Content-Type: {$fileContentType}\r\n\r\n"
+            . $fileBytes . "\r\n";
+
+        $merged = array_merge($fields, ['response' => $mode]);
+        foreach ($merged as $k => $v) {
+            if ($v === null) {
+                continue;
+            }
+            if (is_bool($v)) {
+                $val = $v ? 'true' : 'false';
+            } elseif (is_array($v)) {
+                $val = json_encode($v, JSON_THROW_ON_ERROR);
+            } else {
+                $val = (string) $v;
+            }
+            $parts[] = "--{$boundary}\r\n"
+                . "Content-Disposition: form-data; name=\"{$k}\"\r\n\r\n"
+                . $val . "\r\n";
+        }
+        $parts[] = "--{$boundary}--\r\n";
+
+        return [
+            'contentType' => 'multipart/form-data; boundary=' . $boundary,
+            'body' => implode('', $parts),
+        ];
     }
 
     /**
@@ -148,6 +196,8 @@ final class SporkClient
         ?array $payload,
         string $accept,
         ?string $idempotencyKey = null,
+        ?string $rawBody = null,
+        ?string $contentType = null,
     ): array {
         $cleanPath = explode('?', $path, 2)[0];
         if (($idempotencyKey === null || $idempotencyKey === '') && $this->autoIdempotencyKey && $method === 'POST' && isset(self::IDEMPOTENT_TOOL_PATHS[$cleanPath])) {
@@ -160,8 +210,12 @@ final class SporkClient
             'User-Agent' => self::SDK_HEADER,
             'X-Spork-SDK' => self::SDK_HEADER,
         ];
-        $encoded = null;
-        if ($payload !== null) {
+        $encoded = $rawBody;
+        if ($encoded !== null) {
+            if ($contentType !== null && $contentType !== '') {
+                $headers['Content-Type'] = $contentType;
+            }
+        } elseif ($payload !== null) {
             $headers['Content-Type'] = 'application/json';
             $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
         }
@@ -225,58 +279,52 @@ final class SporkClient
     }
 
     /**
-     * @param array<string, mixed>|null $payload
-     * @return array<string, mixed>
+     * @param array{status: int, headers: array<string, string>, body: string} $res
      */
-    private function requestJson(string $method, string $path, ?array $payload = null, ?string $idempotencyKey = null): array
+    private static function throwApiError(array $res): never
     {
-        $res = $this->execute($method, $path, $payload, 'application/json', $idempotencyKey);
         $status = $res['status'];
         $headers = $res['headers'];
         $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : [];
         if (!is_array($decoded)) {
-            if ($status >= 200 && $status < 300) {
-                throw new SporkApiException($status, 'invalid_response', 'Spork API returned non-JSON body on 2xx response.', $headers['x-request-id'] ?? null);
-            }
             $decoded = [];
         }
-        if ($status < 200 || $status >= 300) {
-            throw new SporkApiException(
-                $status,
-                is_string($decoded['error'] ?? null) ? $decoded['error'] : 'http_' . $status,
-                is_string($decoded['message'] ?? null) ? $decoded['message'] : 'Spork API error (HTTP ' . $status . ')',
-                $headers['x-request-id'] ?? null,
-                $decoded,
-                self::parseRetryAfter($headers['retry-after'] ?? null),
-            );
+        throw new SporkApiException(
+            $status,
+            is_string($decoded['error'] ?? null) ? $decoded['error'] : 'http_' . $status,
+            is_string($decoded['message'] ?? null) ? $decoded['message'] : 'Spork API error (HTTP ' . $status . ')',
+            $headers['x-request-id'] ?? null,
+            $decoded,
+            self::parseRetryAfter($headers['retry-after'] ?? null),
+        );
+    }
+
+    /**
+     * @param array{status: int, headers: array<string, string>, body: string} $res
+     * @return array<string, mixed>
+     */
+    private static function decodeJsonResponse(array $res): array
+    {
+        if ($res['status'] < 200 || $res['status'] >= 300) {
+            self::throwApiError($res);
+        }
+        $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : [];
+        if (!is_array($decoded)) {
+            throw new SporkApiException($res['status'], 'invalid_response', 'Spork API returned non-JSON body on 2xx response.', $res['headers']['x-request-id'] ?? null);
         }
 
         return $decoded;
     }
 
     /**
-     * @param array<string, mixed>|null $payload
+     * @param array{status: int, headers: array<string, string>, body: string} $res
      */
-    private function requestBinary(string $method, string $path, ?array $payload = null, ?string $idempotencyKey = null): BinaryResult
+    private static function decodeBinaryResponse(array $res): BinaryResult
     {
-        $res = $this->execute($method, $path, $payload, 'application/octet-stream, image/*, application/pdf', $idempotencyKey);
-        $status = $res['status'];
-        $headers = $res['headers'];
-        if ($status < 200 || $status >= 300) {
-            $decoded = $res['body'] !== '' ? json_decode($res['body'], true) : [];
-            if (!is_array($decoded)) {
-                $decoded = [];
-            }
-            throw new SporkApiException(
-                $status,
-                is_string($decoded['error'] ?? null) ? $decoded['error'] : 'http_' . $status,
-                is_string($decoded['message'] ?? null) ? $decoded['message'] : 'Spork API error (HTTP ' . $status . ')',
-                $headers['x-request-id'] ?? null,
-                $decoded,
-                self::parseRetryAfter($headers['retry-after'] ?? null),
-            );
+        if ($res['status'] < 200 || $res['status'] >= 300) {
+            self::throwApiError($res);
         }
-
+        $headers = $res['headers'];
         $creditsRaw = $headers['x-credits-charged'] ?? '0';
         $resultUrl = $headers['x-result-url'] ?? null;
 
@@ -289,12 +337,46 @@ final class SporkClient
         );
     }
 
-    // --- 0-Credit Inspection & Job Lifecycle ---
+    /**
+     * @param array{status: int, headers: array<string, string>, body: string} $res
+     */
+    private static function decodeRawTextResponse(array $res): RawTextResult
+    {
+        if ($res['status'] < 200 || $res['status'] >= 300) {
+            self::throwApiError($res);
+        }
+        $headers = $res['headers'];
+        $creditsRaw = $headers['x-credits-charged'] ?? '0';
+
+        return new RawTextResult(
+            text: $res['body'],
+            contentType: $headers['content-type'] ?? 'text/plain; charset=utf-8',
+            jobId: $headers['x-job-id'] ?? null,
+            creditsCharged: ctype_digit($creditsRaw) ? (int) $creditsRaw : 0,
+        );
+    }
+
+    /**
+     * @param array<string, mixed>|null $payload
+     * @return array<string, mixed>
+     */
+    private function requestJson(string $method, string $path, ?array $payload = null, ?string $idempotencyKey = null): array
+    {
+        return self::decodeJsonResponse($this->execute($method, $path, $payload, 'application/json', $idempotencyKey));
+    }
+
+    /**
+     * @param array<string, mixed>|null $payload
+     */
+    private function requestBinary(string $method, string $path, ?array $payload = null, ?string $idempotencyKey = null): BinaryResult
+    {
+        return self::decodeBinaryResponse($this->execute($method, $path, $payload, 'application/octet-stream, image/*, application/pdf', $idempotencyKey));
+    }
 
     /** @return array<string, mixed> */
     public function getBalance(): array
     {
-        return $this->requestJson('GET', '/v1/balance');
+        return $this->requestJson('GET', Constants::ENDPOINT_BALANCE);
     }
 
     /**
@@ -303,7 +385,7 @@ final class SporkClient
      */
     public function estimateCost(array $params): array
     {
-        return $this->requestJson('POST', '/v1/estimate', $params);
+        return $this->requestJson('POST', Constants::ENDPOINT_ESTIMATE, $params);
     }
 
     /** @return array<string, mixed> */
@@ -320,141 +402,205 @@ final class SporkClient
             $query['cursor'] = $cursor;
         }
 
-        return $this->requestJson('GET', '/v1/jobs?' . http_build_query($query));
+        return $this->requestJson('GET', Constants::ENDPOINT_JOBS . '?' . http_build_query($query));
     }
 
     /** @return array<string, mixed> */
     public function getJob(string $jobId): array
     {
-        return $this->requestJson('GET', '/v1/jobs/' . rawurlencode($jobId));
+        return $this->requestJson('GET', Constants::ENDPOINT_JOBS . '/' . rawurlencode($jobId));
     }
 
     /** @return array<string, mixed> */
     public function deleteJob(string $jobId): array
     {
-        return $this->requestJson('DELETE', '/v1/jobs/' . rawurlencode($jobId));
+        return $this->requestJson('DELETE', Constants::ENDPOINT_JOBS . '/' . rawurlencode($jobId));
     }
 
     public function downloadJob(string $jobId): BinaryResult
     {
-        return $this->requestBinary('GET', '/v1/jobs/' . rawurlencode($jobId) . '/download');
+        return $this->requestBinary('GET', Constants::ENDPOINT_JOBS . '/' . rawurlencode($jobId) . '/download');
     }
 
     /** @return array<string, mixed> */
     public function getUsage(int $days = 30): array
     {
-        return $this->requestJson('GET', '/v1/usage?days=' . max(1, min(30, $days)));
+        return $this->requestJson('GET', Constants::ENDPOINT_USAGE . '?days=' . max(1, min(30, $days)));
     }
 
     /** @return array<string, mixed> */
     public function getBillingPacks(): array
     {
-        return $this->requestJson('GET', '/v1/billing/packs');
+        return $this->requestJson('GET', Constants::ENDPOINT_BILLING_PACKS);
     }
-
-    // --- Paid Media & Web Tools ---
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function removeBackground(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/bg-remove', array_merge($params, ['response' => 'json']), $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_BG_REMOVE, array_merge($params, ['response' => 'json']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params */
     public function removeBackgroundBinary(array $params, ?string $idempotencyKey = null): BinaryResult
     {
-        return $this->requestBinary('POST', '/v1/bg-remove', array_merge($params, ['response' => 'binary']), $idempotencyKey);
+        return $this->requestBinary('POST', Constants::ENDPOINT_BG_REMOVE, array_merge($params, ['response' => 'binary']), $idempotencyKey);
+    }
+
+    /** @param array<string, mixed> $params @return array<string, mixed> */
+    public function removeBackgroundFile(string $fileBytes, string $filename, array $params = [], string $contentType = 'application/octet-stream', ?string $idempotencyKey = null): array
+    {
+        $mp = self::encodeMultipart('image_file', $fileBytes, $filename, $contentType, $params, 'json');
+
+        return self::decodeJsonResponse($this->execute('POST', Constants::ENDPOINT_BG_REMOVE, null, 'application/json', $idempotencyKey, $mp['body'], $mp['contentType']));
+    }
+
+    /** @param array<string, mixed> $params */
+    public function removeBackgroundFileBinary(string $fileBytes, string $filename, array $params = [], string $contentType = 'application/octet-stream', ?string $idempotencyKey = null): BinaryResult
+    {
+        $mp = self::encodeMultipart('image_file', $fileBytes, $filename, $contentType, $params, 'binary');
+
+        return self::decodeBinaryResponse($this->execute('POST', Constants::ENDPOINT_BG_REMOVE, null, 'application/octet-stream, image/*', $idempotencyKey, $mp['body'], $mp['contentType']));
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function imageTransform(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/image', array_merge($params, ['response' => 'json']), $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_IMAGE, array_merge($params, ['response' => 'json']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params */
     public function imageTransformBinary(array $params, ?string $idempotencyKey = null): BinaryResult
     {
-        return $this->requestBinary('POST', '/v1/image', array_merge($params, ['response' => 'binary']), $idempotencyKey);
+        return $this->requestBinary('POST', Constants::ENDPOINT_IMAGE, array_merge($params, ['response' => 'binary']), $idempotencyKey);
+    }
+
+    /** @param array<string, mixed> $params @return array<string, mixed> */
+    public function imageTransformFile(string $fileBytes, string $filename, array $params = [], string $contentType = 'application/octet-stream', ?string $idempotencyKey = null): array
+    {
+        $mp = self::encodeMultipart('image_file', $fileBytes, $filename, $contentType, $params, 'json');
+
+        return self::decodeJsonResponse($this->execute('POST', Constants::ENDPOINT_IMAGE, null, 'application/json', $idempotencyKey, $mp['body'], $mp['contentType']));
+    }
+
+    /** @param array<string, mixed> $params */
+    public function imageTransformFileBinary(string $fileBytes, string $filename, array $params = [], string $contentType = 'application/octet-stream', ?string $idempotencyKey = null): BinaryResult
+    {
+        $mp = self::encodeMultipart('image_file', $fileBytes, $filename, $contentType, $params, 'binary');
+
+        return self::decodeBinaryResponse($this->execute('POST', Constants::ENDPOINT_IMAGE, null, 'application/octet-stream, image/*', $idempotencyKey, $mp['body'], $mp['contentType']));
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function htmlToPdf(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/pdf', array_merge($params, ['response' => 'json']), $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_PDF, array_merge($params, ['response' => 'json']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params */
     public function htmlToPdfBinary(array $params, ?string $idempotencyKey = null): BinaryResult
     {
-        return $this->requestBinary('POST', '/v1/pdf', array_merge($params, ['response' => 'binary']), $idempotencyKey);
+        return $this->requestBinary('POST', Constants::ENDPOINT_PDF, array_merge($params, ['response' => 'binary']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function screenshot(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/screenshot', array_merge($params, ['response' => 'json']), $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_SCREENSHOT, array_merge($params, ['response' => 'json']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params */
     public function screenshotBinary(array $params, ?string $idempotencyKey = null): BinaryResult
     {
-        return $this->requestBinary('POST', '/v1/screenshot', array_merge($params, ['response' => 'binary']), $idempotencyKey);
+        return $this->requestBinary('POST', Constants::ENDPOINT_SCREENSHOT, array_merge($params, ['response' => 'binary']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function urlToMarkdown(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/markdown', $params, $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_MARKDOWN, $params, $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function urlToJson(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/extract', $params, $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_EXTRACT, $params, $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function transcribe(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/transcribe', $params, $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_TRANSCRIBE, array_merge($params, ['response' => 'json']), $idempotencyKey);
+    }
+
+    /** @param array<string, mixed> $params */
+    public function transcribeRaw(array $params, ?string $idempotencyKey = null): RawTextResult
+    {
+        return self::decodeRawTextResponse($this->execute(
+            'POST',
+            Constants::ENDPOINT_TRANSCRIBE,
+            array_merge($params, ['response' => 'raw']),
+            'text/plain, text/vtt, application/x-subrip',
+            $idempotencyKey,
+        ));
+    }
+
+    /** @param array<string, mixed> $params @return array<string, mixed> */
+    public function transcribeFile(string $fileBytes, string $filename, array $params = [], string $contentType = 'application/octet-stream', ?string $idempotencyKey = null): array
+    {
+        $mp = self::encodeMultipart('file', $fileBytes, $filename, $contentType, $params, 'json');
+
+        return self::decodeJsonResponse($this->execute('POST', Constants::ENDPOINT_TRANSCRIBE, null, 'application/json', $idempotencyKey, $mp['body'], $mp['contentType']));
+    }
+
+    /** @param array<string, mixed> $params */
+    public function transcribeFileRaw(string $fileBytes, string $filename, array $params = [], string $contentType = 'application/octet-stream', ?string $idempotencyKey = null): RawTextResult
+    {
+        $mp = self::encodeMultipart('file', $fileBytes, $filename, $contentType, $params, 'raw');
+
+        return self::decodeRawTextResponse($this->execute(
+            'POST',
+            Constants::ENDPOINT_TRANSCRIBE,
+            null,
+            'text/plain, text/vtt, application/x-subrip',
+            $idempotencyKey,
+            $mp['body'],
+            $mp['contentType'],
+        ));
     }
 
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function generateImage(array $params, ?string $idempotencyKey = null): array
     {
-        return $this->requestJson('POST', '/v1/image-generate', array_merge($params, ['response' => 'json']), $idempotencyKey);
+        return $this->requestJson('POST', Constants::ENDPOINT_IMAGE_GENERATE, array_merge($params, ['response' => 'json']), $idempotencyKey);
     }
 
     /** @param array<string, mixed> $params */
     public function generateImageBinary(array $params, ?string $idempotencyKey = null): BinaryResult
     {
-        return $this->requestBinary('POST', '/v1/image-generate', array_merge($params, ['response' => 'binary']), $idempotencyKey);
+        return $this->requestBinary('POST', Constants::ENDPOINT_IMAGE_GENERATE, array_merge($params, ['response' => 'binary']), $idempotencyKey);
     }
-
-    // --- Webhooks ---
 
     /** @return array<string, mixed> */
     public function getWebhookSecret(): array
     {
-        return $this->requestJson('GET', '/v1/webhooks/secret');
+        return $this->requestJson('GET', Constants::ENDPOINT_WEBHOOK_SECRET);
     }
 
     /** @return array<string, mixed> */
     public function rotateWebhookSecret(): array
     {
-        return $this->requestJson('POST', '/v1/webhooks/secret/rotate', []);
+        return $this->requestJson('POST', Constants::ENDPOINT_WEBHOOK_SECRET_ROTATE, []);
     }
 
     /** @return array<string, mixed> */
     public function testWebhook(string $webhookUrl): array
     {
-        return $this->requestJson('POST', '/v1/webhooks/test', ['webhook_url' => $webhookUrl]);
+        return $this->requestJson('POST', Constants::ENDPOINT_WEBHOOK_TEST, ['webhook_url' => $webhookUrl]);
     }
 
     /** @return array<string, mixed> */
     public function listWebhookDeliveries(int $limit = 25): array
     {
-        return $this->requestJson('GET', '/v1/webhooks/deliveries?limit=' . max(1, min(100, $limit)));
+        return $this->requestJson('GET', Constants::ENDPOINT_WEBHOOK_DELIVERIES . '?limit=' . max(1, min(100, $limit)));
     }
 }

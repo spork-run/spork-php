@@ -36,15 +36,35 @@ final class SporkClientTest extends TestCase
         $this->assertStringStartsWith('spork-php/', $captured['headers']['X-Spork-SDK']);
     }
 
-    public function testRetries429WithAutoIdempotency(): void
+    public function testEnvFallbackApiKey(): void
     {
-        $calls = 0;
+        putenv('SPORK_API_KEY=spork_live_env_php');
+        try {
+            $gotAuth = '';
+            $client = new SporkClient(
+                transport: static function (string $method, string $url, array $headers) use (&$gotAuth): array {
+                    $gotAuth = $headers['Authorization'] ?? '';
+
+                    return ['status' => 200, 'headers' => [], 'body' => '{"credits_remaining":100}'];
+                }
+            );
+            $bal = $client->getBalance();
+            $this->assertSame(100, $bal['credits_remaining']);
+            $this->assertSame('Bearer spork_live_env_php', $gotAuth);
+        } finally {
+            putenv('SPORK_API_KEY');
+        }
+    }
+
+    public function testRetries429WithIdenticalIdempotencyKey(): void
+    {
+        $keys = [];
         $client = new SporkClient(
             apiKey: 'spork_live_abc',
             autoIdempotencyKey: true,
-            transport: static function () use (&$calls): array {
-                $calls++;
-                if ($calls === 1) {
+            transport: static function (string $method, string $url, array $headers) use (&$keys): array {
+                $keys[] = $headers['Idempotency-Key'] ?? '';
+                if (count($keys) === 1) {
                     return [
                         'status' => 429,
                         'headers' => ['retry-after' => '0'],
@@ -61,11 +81,115 @@ final class SporkClientTest extends TestCase
         );
 
         $out = $client->urlToMarkdown(['url' => 'https://example.com']);
-        $this->assertSame(2, $calls);
+        $this->assertCount(2, $keys);
+        $this->assertNotSame('', $keys[0]);
+        $this->assertSame($keys[0], $keys[1]);
         $this->assertSame('# Hello', $out['markdown']);
     }
 
-    public function testBinaryAndApiException(): void
+    public function testBailsOutOnLongRetryAfterAndNoRetryWithoutKey(): void
+    {
+        $calls = 0;
+        $client = new SporkClient(
+            apiKey: 'spork_live_abc',
+            autoIdempotencyKey: true,
+            transport: static function () use (&$calls): array {
+                $calls++;
+
+                return [
+                    'status' => 429,
+                    'headers' => ['retry-after' => '60'],
+                    'body' => '{"error":"rate_limited","message":"Too many requests"}',
+                ];
+            }
+        );
+
+        try {
+            $client->screenshot(['url' => 'https://example.com']);
+            $this->fail('Expected SporkApiException');
+        } catch (SporkApiException $e) {
+            $this->assertSame(1, $calls);
+            $this->assertSame(60, $e->retryAfterSeconds);
+            $this->assertTrue($e->isRateLimited());
+            $this->assertTrue($e->isRetryable());
+            $this->assertFalse($e->isInsufficientCredits());
+        }
+
+        $calls2 = 0;
+        $client2 = new SporkClient(
+            apiKey: 'spork_live_abc',
+            transport: static function () use (&$calls2): array {
+                $calls2++;
+
+                return ['status' => 503, 'headers' => [], 'body' => '{"error":"unavailable","message":"Retry"}'];
+            }
+        );
+        try {
+            $client2->screenshot(['url' => 'https://example.com']);
+            $this->fail('Expected SporkApiException');
+        } catch (SporkApiException $e) {
+            $this->assertSame(1, $calls2);
+            $this->assertTrue($e->isRetryable());
+        }
+    }
+
+    public function testHtml502ErrorPage(): void
+    {
+        $client = new SporkClient(
+            apiKey: 'spork_live_abc',
+            maxRetries: 0,
+            transport: static fn (): array => [
+                'status' => 502,
+                'headers' => ['content-type' => 'text/html'],
+                'body' => '<html><body>502 Bad Gateway</body></html>',
+            ]
+        );
+
+        try {
+            $client->getBalance();
+            $this->fail('Expected SporkApiException');
+        } catch (SporkApiException $e) {
+            $this->assertSame(502, $e->status);
+            $this->assertSame('http_502', $e->errorCode);
+            $this->assertTrue($e->isRetryable());
+        }
+    }
+
+    public function testMultipartFileUploads(): void
+    {
+        $seen = [];
+        $client = new SporkClient(
+            apiKey: 'spork_live_abc',
+            transport: static function (string $method, string $url, array $headers, ?string $body) use (&$seen): array {
+                $seen[] = ['url' => $url, 'ct' => $headers['Content-Type'] ?? '', 'body' => $body ?? ''];
+                if (str_ends_with($url, '/v1/bg-remove')) {
+                    return ['status' => 200, 'headers' => [], 'body' => '{"job_id":"job_bg","url":"https://cdn.spork.run/cut.png"}'];
+                }
+                if (str_ends_with($url, '/v1/image')) {
+                    return ['status' => 200, 'headers' => ['content-type' => 'image/webp', 'x-job-id' => 'job_img', 'x-credits-charged' => '1'], 'body' => 'WEBP'];
+                }
+
+                return ['status' => 200, 'headers' => ['content-type' => 'text/vtt', 'x-job-id' => 'job_vtt', 'x-credits-charged' => '1'], 'body' => "WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n"];
+            }
+        );
+
+        $bg = $client->removeBackgroundFile('PNGDATA', 'photo.png', ['crop' => true], 'image/png');
+        $this->assertSame('job_bg', $bg['job_id']);
+        $this->assertStringStartsWith('multipart/form-data; boundary=', $seen[0]['ct']);
+        $this->assertStringContainsString('name="image_file"; filename="photo.png"', $seen[0]['body']);
+        $this->assertStringContainsString('PNGDATA', $seen[0]['body']);
+
+        $img = $client->imageTransformFileBinary('JPGDATA', 'hero.jpg', ['width' => 600], 'image/jpeg');
+        $this->assertSame('WEBP', $img->data);
+        $this->assertStringContainsString('name="response"' . "\r\n\r\n" . 'binary', $seen[1]['body']);
+
+        $vtt = $client->transcribeFileRaw('MP3DATA', 'clip.mp3', ['format' => 'vtt'], 'audio/mpeg');
+        $this->assertStringStartsWith('WEBVTT', $vtt->text);
+        $this->assertSame('job_vtt', $vtt->jobId);
+        $this->assertStringContainsString('name="file"; filename="clip.mp3"', $seen[2]['body']);
+    }
+
+    public function testBinaryTranscribeRawAndApiException(): void
     {
         $client = new SporkClient(
             apiKey: 'spork_live_abc',
@@ -76,6 +200,16 @@ final class SporkClientTest extends TestCase
                         'headers' => ['content-type' => 'application/pdf', 'x-job-id' => 'job_pdf', 'x-credits-charged' => '1'],
                         'body' => '%PDF-1.4',
                     ];
+                }
+                if (str_ends_with($url, '/v1/transcribe')) {
+                    return [
+                        'status' => 200,
+                        'headers' => ['content-type' => 'application/x-subrip', 'x-job-id' => 'job_srt', 'x-credits-charged' => '2'],
+                        'body' => "1\n00:00:00,000 --> 00:00:02,000\nHi\n",
+                    ];
+                }
+                if ($method === 'DELETE' && str_ends_with($url, '/v1/jobs/job_pdf')) {
+                    return ['status' => 200, 'headers' => [], 'body' => '{"purged":true,"job_id":"job_pdf","r2_deleted":true}'];
                 }
 
                 return [
@@ -91,19 +225,42 @@ final class SporkClientTest extends TestCase
         $this->assertSame('job_pdf', $bin->jobId);
         $this->assertSame(1, $bin->creditsCharged);
 
-        $this->expectException(SporkApiException::class);
-        $client->screenshot(['url' => 'https://example.com']);
+        $raw = $client->transcribeRaw(['url' => 'https://example.com/a.mp3', 'format' => 'srt']);
+        $this->assertStringContainsString('00:00:00,000', $raw->text);
+        $this->assertSame(2, $raw->creditsCharged);
+
+        $purged = $client->deleteJob('job_pdf');
+        $this->assertTrue($purged['purged']);
+
+        try {
+            $client->screenshot(['url' => 'https://example.com']);
+            $this->fail('Expected SporkApiException');
+        } catch (SporkApiException $e) {
+            $this->assertTrue($e->isInsufficientCredits());
+            $this->assertFalse($e->isRetryable());
+        }
     }
 
-    public function testVerifyWebhookSignature(): void
+    public function testVerifyWebhookSignatureRotatedUtf8AndFuzz(): void
     {
         $secret = 'whsec_test_123';
-        $body = '{"event":"job.succeeded","job_id":"job_1"}';
+        $body = '{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}';
         $ts = 1760000000;
         $sig = hash_hmac('sha256', $ts . '.' . $body, $secret);
 
         $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 5));
+        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1=" . str_repeat('0', 64) . ",v1={$sig}", $secret, 300, $ts + 5));
+        $tooMany = "t={$ts}," . str_repeat('v1=' . str_repeat('0', 64) . ',', 5) . "v1={$sig}";
+        $this->assertFalse(Webhook::verifySignature($body, $tooMany, $secret, 300, $ts + 5));
         $this->assertFalse(Webhook::verifySignature($body . ' ', "t={$ts},v1={$sig}", $secret, 300, $ts + 5));
         $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 500));
+
+        $fuzz = ['', 't=', 'v1=zz', 't=abc,v1=deadbeef', "t=-1,v1={$sig}", "t={$ts},v2={$sig}"];
+        for ($i = 0; $i < 200; $i++) {
+            $fuzz[] = 't=' . ($ts + ($i % 50)) . ',v1=' . str_repeat('a', $i % 70);
+        }
+        foreach ($fuzz as $header) {
+            $this->assertFalse(Webhook::verifySignature($body, $header, $secret, 300, $ts + 5));
+        }
     }
 }
