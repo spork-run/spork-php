@@ -183,7 +183,7 @@ final class SporkClientTest extends TestCase
         $this->assertSame('WEBP', $img->data);
         $this->assertStringContainsString('name="response"' . "\r\n\r\n" . 'binary', $seen[1]['body']);
 
-        $vtt = $client->transcribeFileRaw('MP3DATA', 'clip.mp3', ['format' => 'vtt'], 'audio/mpeg');
+        $vtt = $client->transcribeFileRaw('MP3DATA', 'clip.mp3', ['response_format' => 'vtt'], 'audio/mpeg');
         $this->assertStringStartsWith('WEBVTT', $vtt->text);
         $this->assertSame('job_vtt', $vtt->jobId);
         $this->assertStringContainsString('name="file"; filename="clip.mp3"', $seen[2]['body']);
@@ -225,7 +225,7 @@ final class SporkClientTest extends TestCase
         $this->assertSame('job_pdf', $bin->jobId);
         $this->assertSame(1, $bin->creditsCharged);
 
-        $raw = $client->transcribeRaw(['url' => 'https://example.com/a.mp3', 'format' => 'srt']);
+        $raw = $client->transcribeRaw(['audio_url' => 'https://example.com/a.mp3', 'response_format' => 'srt']);
         $this->assertStringContainsString('00:00:00,000', $raw->text);
         $this->assertSame(2, $raw->creditsCharged);
 
@@ -265,6 +265,9 @@ final class SporkClientTest extends TestCase
         foreach ($fuzz as $header) {
             $this->assertFalse(Webhook::verifySignature($body, $header, $secret, 300, $ts + 5));
         }
+        $evt = Webhook::parseEvent($body, "t={$ts},v1={$sig}", $secret, 300, $ts);
+        $this->assertSame('job_1', $evt['job_id']);
+        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", null, 300, $ts));
     }
 
     public function test302RedirectAndNonJson200AndJobIdEscaping(): void

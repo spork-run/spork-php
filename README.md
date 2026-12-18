@@ -21,7 +21,7 @@ composer require spork-run/spork-php
 use SporkRun\SporkClient;
 
 $spork = new SporkClient(
-    apiKey: getenv('SPORK_API_KEY'),
+    // Reads SPORK_API_KEY from env automatically when omitted
     autoIdempotencyKey: true,
 );
 
@@ -58,7 +58,7 @@ use SporkRun\Webhook;
 $ok = Webhook::verifySignature(
     $rawBody,
     $_SERVER['HTTP_X_SPORK_SIGNATURE'] ?? null,
-    getenv('SPORK_WEBHOOK_SECRET'),
+    $_ENV['SPORK_WEBHOOK_SECRET'] ?? (getenv('SPORK_WEBHOOK_SECRET') ?: null),
 );
 ```
 

@@ -6,17 +6,19 @@ namespace SporkRun;
 
 final class Webhook
 {
+    public const SIGNATURE_HEADER = 'X-Spork-Signature';
+
     /**
      * Verify an incoming `X-Spork-Signature` header (`t=<unix>,v1=<hex>`) in constant time.
      */
     public static function verifySignature(
         string $rawBody,
         ?string $signatureHeader,
-        string $webhookSecret,
+        ?string $webhookSecret,
         int $toleranceSeconds = 300,
         ?int $nowSec = null,
     ): bool {
-        if ($signatureHeader === null || $signatureHeader === '' || $webhookSecret === '') {
+        if ($signatureHeader === null || $signatureHeader === '' || $webhookSecret === null || $webhookSecret === '' || $toleranceSeconds < 0) {
             return false;
         }
 
@@ -53,5 +55,28 @@ final class Webhook
         }
 
         return false;
+    }
+
+    /**
+     * Verify `X-Spork-Signature` and decode the JSON webhook payload.
+     *
+     * @return array<string, mixed>
+     */
+    public static function parseEvent(
+        string $rawBody,
+        ?string $signatureHeader,
+        ?string $webhookSecret,
+        int $toleranceSeconds = 300,
+        ?int $nowSec = null,
+    ): array {
+        if (!self::verifySignature($rawBody, $signatureHeader, $webhookSecret, $toleranceSeconds, $nowSec)) {
+            throw new SporkApiException(401, 'invalid_webhook_signature', 'Invalid or expired X-Spork-Signature header.');
+        }
+        $decoded = json_decode($rawBody, true);
+        if (!is_array($decoded)) {
+            throw new SporkApiException(400, 'invalid_webhook_payload', 'Webhook payload is not valid JSON.');
+        }
+
+        return $decoded;
     }
 }

@@ -7,7 +7,7 @@ namespace SporkRun;
 use InvalidArgumentException;
 use RuntimeException;
 
-final class SporkClient
+final class SporkClient implements SporkClientInterface
 {
     public const SDK_VERSION = '0.1.0';
     private const SDK_HEADER = 'spork-php/' . self::SDK_VERSION;
@@ -97,10 +97,14 @@ final class SporkClient
         if ($safeName === '') {
             $safeName = 'upload';
         }
+        $safeCt = str_replace(["\r", "\n"], '', $fileContentType);
+        if ($safeCt === '') {
+            $safeCt = 'application/octet-stream';
+        }
         $parts = [];
         $parts[] = "--{$boundary}\r\n"
             . "Content-Disposition: form-data; name=\"{$fileField}\"; filename=\"{$safeName}\"\r\n"
-            . "Content-Type: {$fileContentType}\r\n\r\n"
+            . "Content-Type: {$safeCt}\r\n\r\n"
             . $fileBytes . "\r\n";
 
         $merged = array_merge($fields, ['response' => $mode]);
@@ -108,6 +112,7 @@ final class SporkClient
             if ($v === null) {
                 continue;
             }
+            $safeKey = str_replace(['"', "\r", "\n"], '', (string) $k);
             if (is_bool($v)) {
                 $val = $v ? 'true' : 'false';
             } elseif (is_array($v)) {
@@ -116,7 +121,7 @@ final class SporkClient
                 $val = (string) $v;
             }
             $parts[] = "--{$boundary}\r\n"
-                . "Content-Disposition: form-data; name=\"{$k}\"\r\n\r\n"
+                . "Content-Disposition: form-data; name=\"{$safeKey}\"\r\n\r\n"
                 . $val . "\r\n";
         }
         $parts[] = "--{$boundary}--\r\n";
@@ -144,7 +149,7 @@ final class SporkClient
         }
 
         $respHeaders = [];
-        $headerLines = [];
+        $headerLines = ['Expect:'];
         foreach ($headers as $k => $v) {
             $headerLines[] = $k . ': ' . $v;
         }
@@ -154,6 +159,7 @@ final class SporkClient
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HTTPHEADER => $headerLines,
+            CURLOPT_CONNECTTIMEOUT_MS => min(10_000, (int) round($timeoutSeconds * 1000)),
             CURLOPT_TIMEOUT_MS => (int) round($timeoutSeconds * 1000),
             CURLOPT_HEADERFUNCTION => static function ($curl, string $line) use (&$respHeaders): int {
                 $len = strlen($line);
@@ -173,11 +179,10 @@ final class SporkClient
         $raw = curl_exec($ch);
         if ($raw === false) {
             $err = curl_error($ch);
-            curl_close($ch);
-            throw new RuntimeException('Spork HTTP transport error: ' . $err);
+            $errno = curl_errno($ch);
+            throw new SporkTransportException('Spork HTTP transport error: ' . $err, $errno);
         }
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
 
         return [
             'status' => $status,
@@ -233,7 +238,7 @@ final class SporkClient
                 $res = ($this->transport)($method, $url, $headers, $encoded, $this->timeoutSeconds);
                 $normalizedHeaders = [];
                 foreach ($res['headers'] as $k => $v) {
-                    $normalizedHeaders[strtolower((string) $k)] = (string) $v;
+                    $normalizedHeaders[strtolower((string) $k)] = is_array($v) ? implode(', ', $v) : (string) $v;
                 }
                 $last = [
                     'status' => (int) $res['status'],
@@ -244,21 +249,22 @@ final class SporkClient
                 if (!$canRetry || $i === $attempts - 1) {
                     throw $e;
                 }
-                usleep((int) min(4_000_000, 300_000 * (2 ** $i)));
+                usleep((int) min(4_000_000, 300_000 * (2 ** $i)) + random_int(0, 400_000));
                 continue;
             }
 
             $status = $last['status'];
-            if (!$canRetry || $i === $attempts - 1 || !in_array($status, [429, 502, 503], true)) {
+            if (!$canRetry || $i === $attempts - 1 || !in_array($status, [429, 502, 503, 504], true)) {
                 return $last;
             }
             $retryAfter = self::parseRetryAfter($last['headers']['retry-after'] ?? null);
             if ($status === 429 && $retryAfter !== null && $retryAfter > 30) {
                 return $last;
             }
+            $jitterUs = random_int(0, 400_000);
             $delayUs = ($retryAfter !== null && $retryAfter > 0)
-                ? min(15_000_000, $retryAfter * 1_000_000)
-                : (int) min(4_000_000, 300_000 * (2 ** $i));
+                ? ($retryAfter * 1_000_000) + $jitterUs
+                : (int) min(4_000_000, 300_000 * (2 ** $i)) + $jitterUs;
             usleep($delayUs);
         }
 
@@ -271,11 +277,18 @@ final class SporkClient
             return null;
         }
         $trimmed = trim($value);
-        if ($trimmed === '' || !ctype_digit($trimmed)) {
+        if ($trimmed === '') {
             return null;
         }
+        if (ctype_digit($trimmed)) {
+            return (int) $trimmed;
+        }
+        $parsed = strtotime($trimmed);
+        if ($parsed !== false) {
+            return max(0, $parsed - time());
+        }
 
-        return (int) $trimmed;
+        return null;
     }
 
     /**
@@ -296,6 +309,7 @@ final class SporkClient
             $headers['x-request-id'] ?? null,
             $decoded,
             self::parseRetryAfter($headers['retry-after'] ?? null),
+            $res['body'] !== '' ? substr($res['body'], 0, 2000) : null,
         );
     }
 

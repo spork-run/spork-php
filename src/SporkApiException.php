@@ -6,7 +6,7 @@ namespace SporkRun;
 
 use RuntimeException;
 
-final class SporkApiException extends RuntimeException
+final class SporkApiException extends RuntimeException implements SporkException
 {
     /**
      * @param array<string, mixed> $details
@@ -18,13 +18,14 @@ final class SporkApiException extends RuntimeException
         public readonly ?string $requestId = null,
         public readonly array $details = [],
         public readonly ?int $retryAfterSeconds = null,
+        public readonly ?string $rawBody = null,
     ) {
         parent::__construct(sprintf('[%d %s] %s', $status, $errorCode, $message), $status);
     }
 
     public function isRetryable(): bool
     {
-        return in_array($this->status, [429, 502, 503, 504], true);
+        return in_array($this->status, [429, 500, 502, 503, 504], true);
     }
 
     public function isRateLimited(): bool
