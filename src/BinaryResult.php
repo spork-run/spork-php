@@ -1,0 +1,17 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SporkRun;
+
+final class BinaryResult
+{
+    public function __construct(
+        public readonly string $data,
+        public readonly string $contentType,
+        public readonly ?string $jobId,
+        public readonly int $creditsCharged,
+        public readonly ?string $resultUrl,
+    ) {
+    }
+}

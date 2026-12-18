@@ -1,0 +1,38 @@
+{
+  "name": "spork-run/spork-php",
+  "description": "Official zero-dependency PHP SDK for Spork API: screenshots, Markdown, JSON extraction, HTML to PDF, background removal, image transforms, audio transcription, and FLUX.2 image generation.",
+  "type": "library",
+  "license": "MIT",
+  "homepage": "https://spork.run/sdk/php",
+  "keywords": [
+    "spork",
+    "spork-run",
+    "screenshot",
+    "html-to-pdf",
+    "markdown",
+    "background-removal",
+    "whisper",
+    "flux"
+  ],
+  "require": {
+    "php": ">=8.1",
+    "ext-curl": "*",
+    "ext-json": "*"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^10.5 || ^11.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "SporkRun\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "SporkRun\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit"
+  }
+}
