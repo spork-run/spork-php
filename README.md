@@ -43,6 +43,13 @@ $pdf = $spork->htmlToPdfBinary([
 file_put_contents('invoice.pdf', $pdf->data);
 ```
 
+## File Uploads, Raw Captions & Error Helpers
+
+- `new SporkClient(autoIdempotencyKey: true)` falls back to `SPORK_API_KEY` when `$apiKey` is omitted.
+- Multipart uploads: `removeBackgroundFile`, `removeBackgroundFileBinary`, `imageTransformFile`, `imageTransformFileBinary`, `transcribeFile`, `transcribeFileRaw`.
+- Raw SRT/VTT/text captions: `transcribeRaw` and `transcribeFileRaw` return `RawTextResult`.
+- Queue-worker helpers on `SporkApiException`: `isRetryable()`, `isRateLimited()`, `isInsufficientCredits()`.
+
 ## Verify Webhook Signatures
 
 ```php

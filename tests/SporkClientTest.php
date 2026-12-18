@@ -263,4 +263,40 @@ final class SporkClientTest extends TestCase
             $this->assertFalse(Webhook::verifySignature($body, $header, $secret, 300, $ts + 5));
         }
     }
+
+    public function test302RedirectAndNonJson200AndJobIdEscaping(): void
+    {
+        $seenUrl = '';
+        $client = new SporkClient(
+            apiKey: 'spork_live_abc',
+            transport: static function (string $method, string $url) use (&$seenUrl): array {
+                $seenUrl = $url;
+                if (str_ends_with($url, '/v1/balance')) {
+                    return ['status' => 302, 'headers' => ['location' => 'https://evil.example/steal'], 'body' => 'Found'];
+                }
+                if (str_ends_with($url, '/v1/billing/packs')) {
+                    return ['status' => 200, 'headers' => ['content-type' => 'text/html'], 'body' => '<html>not json</html>'];
+                }
+
+                return ['status' => 200, 'headers' => [], 'body' => '{"job_id":"ok"}'];
+            }
+        );
+
+        try {
+            $client->getBalance();
+            $this->fail('Expected 302 exception');
+        } catch (SporkApiException $e) {
+            $this->assertSame(302, $e->status);
+        }
+
+        try {
+            $client->getBillingPacks();
+            $this->fail('Expected invalid_response');
+        } catch (SporkApiException $e) {
+            $this->assertSame('invalid_response', $e->errorCode);
+        }
+
+        $client->getJob('job/../../admin');
+        $this->assertStringEndsWith('/v1/jobs/job%2F..%2F..%2Fadmin', $seenUrl);
+    }
 }
