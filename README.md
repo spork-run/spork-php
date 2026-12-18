@@ -1,6 +1,7 @@
 # spork-run/spork-php
 
 [![CI](https://github.com/spork-run/spork-php/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-php/actions/workflows/ci.yml)
+[![Packagist](https://img.shields.io/packagist/v/spork-run/spork-php?color=2557d6)](https://packagist.org/packages/spork-run/spork-php)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20Composer-2557d6.svg)](https://spork.run/sdk/php)
 [![PHP 8.1+](https://img.shields.io/badge/php-8.1%2B%20%C2%B7%20PSR--4-141413.svg)](https://spork.run/sdk/php)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
@@ -25,6 +26,8 @@ No Chromium, Node.js, `wkhtmltopdf`, or ImageMagick required on your PHP server.
 ```bash
 composer require spork-run/spork-php
 ```
+
+Published on [Packagist](https://packagist.org/packages/spork-run/spork-php) · Full docs at [spork.run/sdk/php](https://spork.run/sdk/php)
 
 ## Quickstart
 
