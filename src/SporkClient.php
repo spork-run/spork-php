@@ -7,26 +7,20 @@ namespace SporkRun;
 use InvalidArgumentException;
 use RuntimeException;
 
-/**
- * Official zero-dependency PHP SDK for Spork API (`spork-run/spork-php`).
- *
- * Uses ext-curl by default (refusing automatic 3xx redirects so Bearer keys never leak),
- * or accepts any custom HTTP callable `$transport` (for Guzzle, Symfony HttpClient, PSR-18 wrappers, or tests).
- */
 final class SporkClient
 {
     public const SDK_VERSION = '0.1.0';
     private const SDK_HEADER = 'spork-php/' . self::SDK_VERSION;
 
     private const IDEMPOTENT_TOOL_PATHS = [
-        '/v1/bg-remove' => true,
-        '/v1/image' => true,
-        '/v1/pdf' => true,
-        '/v1/screenshot' => true,
-        '/v1/markdown' => true,
-        '/v1/extract' => true,
-        '/v1/transcribe' => true,
-        '/v1/image-generate' => true,
+        Constants::ENDPOINT_BG_REMOVE => true,
+        Constants::ENDPOINT_IMAGE => true,
+        Constants::ENDPOINT_PDF => true,
+        Constants::ENDPOINT_SCREENSHOT => true,
+        Constants::ENDPOINT_MARKDOWN => true,
+        Constants::ENDPOINT_EXTRACT => true,
+        Constants::ENDPOINT_TRANSCRIBE => true,
+        Constants::ENDPOINT_IMAGE_GENERATE => true,
     ];
 
     private string $apiKey;
@@ -43,7 +37,7 @@ final class SporkClient
      */
     public function __construct(
         string $apiKey,
-        string $baseUrl = 'https://api.spork.run',
+        string $baseUrl = Constants::DEFAULT_BASE_URL,
         float $timeoutSeconds = 60.0,
         int $maxRetries = 2,
         bool $autoIdempotencyKey = false,
