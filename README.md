@@ -1,5 +1,16 @@
 # spork-run/spork-php
 
+[![CI](https://github.com/spork-run/spork-php/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-php/actions/workflows/ci.yml)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20Composer-2557d6.svg)](https://spork.run/sdk/php)
+[![PHP 8.1+](https://img.shields.io/badge/php-8.1%2B%20%C2%B7%20PSR--4-141413.svg)](https://spork.run/sdk/php)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+
+<p>
+  <a href="https://spork.run/sdk/php">
+    <img src="https://spork.run/og/sdk-php.png" alt="Spork PHP SDK (spork-run/spork-php)" width="720" />
+  </a>
+</p>
+
 Zero-dependency PHP 8.1+ SDK for the [Spork API](https://spork.run): **HTML to PDF invoices**, **website screenshots**, **background removal**, **WebP/AVIF image optimization and upscaling**, **URL to Markdown and JSON extraction**, **Whisper audio transcription (SRT/VTT)**, and **FLUX.2 image generation** on one prepaid credit balance.
 
 No Chromium, Node.js, `wkhtmltopdf`, or ImageMagick required on your PHP server. Works cleanly with Laravel, Symfony, and WordPress with zero Guzzle or PSR-7 version conflicts.
