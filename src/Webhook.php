@@ -6,46 +6,85 @@ namespace SporkRun;
 
 final class Webhook
 {
-    public const SIGNATURE_HEADER = 'X-Spork-Signature';
+    public const ID_HEADER = 'webhook-id';
+    public const TIMESTAMP_HEADER = 'webhook-timestamp';
+    public const SIGNATURE_HEADER = 'webhook-signature';
 
     /**
-     * Verify an incoming `X-Spork-Signature` header (`t=<unix>,v1=<hex>`) in constant time.
+     * @param array<string, string|list<string>|null> $headers
+     */
+    private static function getHeader(array $headers, string $name): string
+    {
+        $target = strtolower($name);
+        foreach ($headers as $k => $v) {
+            if (!is_string($k) || strtolower($k) !== $target) {
+                continue;
+            }
+            if (is_array($v)) {
+                $first = $v[0] ?? '';
+
+                return is_string($first) ? trim($first) : '';
+            }
+
+            return is_string($v) ? trim($v) : '';
+        }
+
+        return '';
+    }
+
+    private static function decodeBase64Strict(string $value): ?string
+    {
+        if ($value === '' || strlen($value) % 4 !== 0 || preg_match('/^[A-Za-z0-9+\/]+={0,2}$/', $value) !== 1) {
+            return null;
+        }
+        $decoded = base64_decode($value, true);
+        if ($decoded === false || $decoded === '') {
+            return null;
+        }
+
+        return $decoded;
+    }
+
+    private static function decodeWebhookSecret(string $webhookSecret): string
+    {
+        if (str_starts_with($webhookSecret, 'whsec_')) {
+            $decoded = self::decodeBase64Strict(substr($webhookSecret, 6));
+            if ($decoded !== null) {
+                return $decoded;
+            }
+        }
+
+        return $webhookSecret;
+    }
+
+    /**
+     * Verify incoming Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`)
+     * in constant time using HMAC-SHA256 over `${id}.${timestamp}.${rawBody}`.
+     *
+     * @param array<string, string|list<string>|null>|null $headers
      */
     public static function verifySignature(
         string $rawBody,
-        ?string $signatureHeader,
+        ?array $headers,
         ?string $webhookSecret,
         int $toleranceSeconds = 300,
         ?int $nowSec = null,
     ): bool {
-        if ($signatureHeader === null || $signatureHeader === '' || $webhookSecret === null || $webhookSecret === '' || $toleranceSeconds < 0) {
+        if ($headers === null || $headers === [] || $webhookSecret === null || $webhookSecret === '' || $toleranceSeconds < 0) {
             return false;
         }
 
-        $ts = null;
-        $signatures = [];
-        foreach (explode(',', $signatureHeader) as $part) {
-            $eq = strpos($part, '=');
-            if ($eq === false || $eq <= 0) {
-                continue;
-            }
-            $k = trim(substr($part, 0, $eq));
-            $v = trim(substr($part, $eq + 1));
-            if ($k === 't') {
-                if ($ts !== null || !ctype_digit($v)) {
-                    return false;
-                }
-                $parsed = filter_var($v, FILTER_VALIDATE_INT);
-                if ($parsed === false || $parsed <= 0) {
-                    return false;
-                }
-                $ts = $parsed;
-            } elseif ($k === 'v1' && preg_match('/^[0-9a-fA-F]{64}$/', $v) === 1 && count($signatures) < 5) {
-                $signatures[] = strtolower($v);
-            }
+        $webhookId = self::getHeader($headers, self::ID_HEADER);
+        $webhookTs = self::getHeader($headers, self::TIMESTAMP_HEADER);
+        $webhookSig = self::getHeader($headers, self::SIGNATURE_HEADER);
+        if ($webhookId === '' || $webhookTs === '' || $webhookSig === '') {
+            return false;
         }
-
-        if ($ts === null || $signatures === []) {
+        if (!ctype_digit($webhookTs)) {
+            return false;
+        }
+        $ts = filter_var($webhookTs, FILTER_VALIDATE_INT);
+        if ($ts === false || $ts <= 0) {
             return false;
         }
 
@@ -54,7 +93,29 @@ final class Webhook
             return false;
         }
 
-        $expected = hash_hmac('sha256', $ts . '.' . $rawBody, $webhookSecret);
+        $signatures = [];
+        foreach (preg_split('/\s+/', $webhookSig) ?: [] as $part) {
+            $comma = strpos($part, ',');
+            if ($comma === false || $comma <= 0) {
+                continue;
+            }
+            $ver = substr($part, 0, $comma);
+            $b64 = substr($part, $comma + 1);
+            if ($ver !== 'v1' || count($signatures) >= 5) {
+                continue;
+            }
+            $decoded = self::decodeBase64Strict($b64);
+            if ($decoded !== null && strlen($decoded) === 32) {
+                $signatures[] = $decoded;
+            }
+        }
+
+        if ($signatures === []) {
+            return false;
+        }
+
+        $keyBytes = self::decodeWebhookSecret($webhookSecret);
+        $expected = hash_hmac('sha256', $webhookId . '.' . $webhookTs . '.' . $rawBody, $keyBytes, true);
         foreach ($signatures as $sig) {
             if (hash_equals($expected, $sig)) {
                 return true;
@@ -65,19 +126,20 @@ final class Webhook
     }
 
     /**
-     * Verify `X-Spork-Signature` and decode the JSON webhook payload.
+     * Verify Standard Webhooks headers and decode the JSON webhook payload.
      *
+     * @param array<string, string|list<string>|null>|null $headers
      * @return array<string, mixed>
      */
     public static function parseEvent(
         string $rawBody,
-        ?string $signatureHeader,
+        ?array $headers,
         ?string $webhookSecret,
         int $toleranceSeconds = 300,
         ?int $nowSec = null,
     ): array {
-        if (!self::verifySignature($rawBody, $signatureHeader, $webhookSecret, $toleranceSeconds, $nowSec)) {
-            throw new SporkApiException(401, 'invalid_webhook_signature', 'Invalid or expired X-Spork-Signature header.');
+        if (!self::verifySignature($rawBody, $headers, $webhookSecret, $toleranceSeconds, $nowSec)) {
+            throw new SporkApiException(401, 'invalid_webhook_signature', 'Invalid or expired Standard Webhooks signature.');
         }
         $decoded = json_decode($rawBody, true);
         if (!is_array($decoded)) {

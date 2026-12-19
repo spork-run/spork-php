@@ -243,31 +243,44 @@ final class SporkClientTest extends TestCase
 
     public function testVerifyWebhookSignatureRotatedUtf8AndFuzz(): void
     {
-        $secret = 'whsec_test_123';
+        $rawKey = random_bytes(32);
+        $secret = 'whsec_' . base64_encode($rawKey);
+        $id = 'dlv_0123456789abcdef01234567';
         $body = '{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}';
         $ts = 1760000000;
-        $sig = hash_hmac('sha256', $ts . '.' . $body, $secret);
+        $sig = base64_encode(hash_hmac('sha256', "{$id}.{$ts}.{$body}", $rawKey, true));
+        $oldSig = base64_encode(random_bytes(32));
+        $mkHeaders = static fn (string $sigHdr, string $tsVal = '1760000000', string $idVal = 'dlv_0123456789abcdef01234567'): array => [
+            'Webhook-Id' => $idVal,
+            'Webhook-Timestamp' => $tsVal,
+            'Webhook-Signature' => $sigHdr,
+        ];
 
-        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 300));
-        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts - 300));
-        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1=" . strtoupper($sig), $secret, 300, $ts));
-        $this->assertTrue(Webhook::verifySignature($body, "t={$ts},v1=" . str_repeat('0', 64) . ",v1={$sig}", $secret, 300, $ts + 5));
-        $tooMany = "t={$ts}," . str_repeat('v1=' . str_repeat('0', 64) . ',', 5) . "v1={$sig}";
-        $this->assertFalse(Webhook::verifySignature($body, $tooMany, $secret, 300, $ts + 5));
-        $this->assertFalse(Webhook::verifySignature($body . ' ', "t={$ts},v1={$sig}", $secret, 300, $ts + 5));
-        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts + 301));
-        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", $secret, 300, $ts - 301));
+        $this->assertTrue(Webhook::verifySignature($body, $mkHeaders("v1,{$sig}"), $secret, 300, $ts + 300));
+        $this->assertTrue(Webhook::verifySignature($body, $mkHeaders("v1,{$sig}"), $secret, 300, $ts - 300));
+        $this->assertTrue(Webhook::verifySignature($body, ['webhook-id' => [$id], 'webhook-timestamp' => [(string) $ts], 'webhook-signature' => ["v1,{$sig}"]], $secret, 300, $ts));
+        $this->assertTrue(Webhook::verifySignature($body, $mkHeaders("v1,{$oldSig} v1,{$sig}"), $secret, 300, $ts + 5));
 
-        $fuzz = ['', 't=', 'v1=zz', 't=abc,v1=deadbeef', "t=-1,v1={$sig}", "t={$ts},v2={$sig}"];
+        $legacySecret = 'whsec_spork_legacy_secret';
+        $legacySig = base64_encode(hash_hmac('sha256', "{$id}.{$ts}.{$body}", $legacySecret, true));
+        $this->assertTrue(Webhook::verifySignature($body, $mkHeaders("v1,{$legacySig}"), $legacySecret, 300, $ts));
+
+        $tooMany = str_repeat("v1,{$oldSig} ", 5) . "v1,{$sig}";
+        $this->assertFalse(Webhook::verifySignature($body, $mkHeaders($tooMany), $secret, 300, $ts + 5));
+        $this->assertFalse(Webhook::verifySignature($body . ' ', $mkHeaders("v1,{$sig}"), $secret, 300, $ts + 5));
+        $this->assertFalse(Webhook::verifySignature($body, $mkHeaders("v1,{$sig}"), $secret, 300, $ts + 301));
+        $this->assertFalse(Webhook::verifySignature($body, $mkHeaders("v1,{$sig}"), $secret, 300, $ts - 301));
+
+        $fuzz = ['', 'v1,', 'v1,zz', "v2,{$sig}"];
         for ($i = 0; $i < 200; $i++) {
-            $fuzz[] = 't=' . ($ts + ($i % 50)) . ',v1=' . str_repeat('a', $i % 70);
+            $fuzz[] = 'v1,' . str_repeat('A', $i % 60);
         }
         foreach ($fuzz as $header) {
-            $this->assertFalse(Webhook::verifySignature($body, $header, $secret, 300, $ts + 5));
+            $this->assertFalse(Webhook::verifySignature($body, $mkHeaders($header), $secret, 300, $ts + 5));
         }
-        $evt = Webhook::parseEvent($body, "t={$ts},v1={$sig}", $secret, 300, $ts);
+        $evt = Webhook::parseEvent($body, $mkHeaders("v1,{$sig}"), $secret, 300, $ts);
         $this->assertSame('job_1', $evt['job_id']);
-        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},v1={$sig}", null, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, $mkHeaders("v1,{$sig}"), null, 300, $ts));
     }
 
     public function test302RedirectAndNonJson200AndJobIdEscaping(): void
@@ -410,14 +423,16 @@ final class SporkClientTest extends TestCase
         $this->assertSame(1, $calls);
         $this->assertLessThan(2.0, microtime(true) - $start);
 
-        $secret = 'whsec_strict';
+        $rawKey = random_bytes(32);
+        $secret = 'whsec_' . base64_encode($rawKey);
+        $id = 'dlv_strict_1';
         $ts = 1760000000;
         $body = '{"event":"job.succeeded"}';
-        $sig = hash_hmac('sha256', "{$ts}.{$body}", $secret);
-        $this->assertFalse(Webhook::verifySignature($body, "t={$ts},t={$ts},v1={$sig}", $secret, 300, $ts));
-        $this->assertFalse(Webhook::verifySignature($body, "t=bad,t={$ts},v1={$sig}", $secret, 300, $ts));
-        $this->assertFalse(Webhook::verifySignature($body, "t=+{$ts},v1={$sig}", $secret, 300, $ts));
-        $this->assertFalse(Webhook::verifySignature($body, "t=99999999999999999999999,v1={$sig}", $secret, 300, $ts));
-        $this->assertFalse(Webhook::verifySignature($body, "t=0,v1={$sig}", $secret, 300, 0));
+        $sig = base64_encode(hash_hmac('sha256', "{$id}.{$ts}.{$body}", $rawKey, true));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => '', 'webhook-timestamp' => (string) $ts, 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => 'bad', 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => "+{$ts}", 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => '99999999999999999999999', 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => '0', 'webhook-signature' => "v1,{$sig}"], $secret, 300, 0));
     }
 }

@@ -613,9 +613,14 @@ final class SporkClient implements SporkClientInterface
     }
 
     /** @return array<string, mixed> */
-    public function testWebhook(string $webhookUrl): array
+    public function testWebhook(string $webhookUrl, ?string $webhookFormat = null): array
     {
-        return $this->requestJson('POST', Constants::ENDPOINT_WEBHOOK_TEST, ['webhook_url' => $webhookUrl]);
+        $payload = ['webhook_url' => $webhookUrl];
+        if ($webhookFormat !== null && $webhookFormat !== '') {
+            $payload['webhook_format'] = $webhookFormat;
+        }
+
+        return $this->requestJson('POST', Constants::ENDPOINT_WEBHOOK_TEST, $payload);
     }
 
     /** @return array<string, mixed> */

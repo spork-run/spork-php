@@ -96,7 +96,7 @@ interface SporkClientInterface
     public function rotateWebhookSecret(): array;
 
     /** @return array<string, mixed> */
-    public function testWebhook(string $webhookUrl): array;
+    public function testWebhook(string $webhookUrl, ?string $webhookFormat = null): array;
 
     /** @return array<string, mixed> */
     public function listWebhookDeliveries(int $limit = 25): array;

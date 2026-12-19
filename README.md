@@ -70,9 +70,10 @@ file_put_contents('invoice.pdf', $pdf->data);
 ```php
 use SporkRun\Webhook;
 
+// Verifies Standard Webhooks headers (webhook-id, webhook-timestamp, webhook-signature)
 $event = Webhook::parseEvent(
     $rawBody,
-    $_SERVER['HTTP_X_SPORK_SIGNATURE'] ?? null,
+    getallheaders(),
     $_ENV['SPORK_WEBHOOK_SECRET'] ?? (getenv('SPORK_WEBHOOK_SECRET') ?: null),
 );
 ```
