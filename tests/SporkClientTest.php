@@ -434,5 +434,20 @@ final class SporkClientTest extends TestCase
         $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => "+{$ts}", 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
         $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => '99999999999999999999999', 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
         $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => '0', 'webhook-signature' => "v1,{$sig}"], $secret, 300, 0));
+
+        // v0.2.0 hardening: $_SERVER HTTP_WEBHOOK_* headers, unsafe id, >4096 sig header, JSON list rejection, __debugInfo redaction
+        $this->assertTrue(Webhook::verifySignature($body, ['HTTP_WEBHOOK_ID' => $id, 'HTTP_WEBHOOK_TIMESTAMP' => (string) $ts, 'HTTP_WEBHOOK_SIGNATURE' => "v1,{$sig}"], $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => 'dlv_bad id', 'webhook-timestamp' => (string) $ts, 'webhook-signature' => "v1,{$sig}"], $secret, 300, $ts));
+        $this->assertFalse(Webhook::verifySignature($body, ['webhook-id' => $id, 'webhook-timestamp' => (string) $ts, 'webhook-signature' => "v1,{$sig} " . str_repeat('x', 4100)], $secret, 300, $ts));
+        $listBody = '[1,2,3]';
+        $listSig = base64_encode(hash_hmac('sha256', "{$id}.{$ts}.{$listBody}", $rawKey, true));
+        try {
+            Webhook::parseEvent($listBody, ['webhook-id' => $id, 'webhook-timestamp' => (string) $ts, 'webhook-signature' => "v1,{$listSig}"], $secret, 300, $ts);
+            $this->fail('Expected parseEvent to reject signed JSON list');
+        } catch (SporkApiException $e) {
+            $this->assertSame('invalid_webhook_payload', $e->errorCode);
+        }
+        $debugClient = new SporkClient(apiKey: 'spork_live_never_leak_php');
+        $this->assertSame('[REDACTED]', $debugClient->__debugInfo()['apiKey']);
     }
 }

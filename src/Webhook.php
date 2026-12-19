@@ -10,14 +10,22 @@ final class Webhook
     public const TIMESTAMP_HEADER = 'webhook-timestamp';
     public const SIGNATURE_HEADER = 'webhook-signature';
 
+    private const MAX_WEBHOOK_ID_LENGTH = 256;
+    private const MAX_SIGNATURE_HEADER_LENGTH = 4096;
+
     /**
      * @param array<string, string|list<string>|null> $headers
      */
     private static function getHeader(array $headers, string $name): string
     {
         $target = strtolower($name);
+        $serverTarget = 'http_' . str_replace('-', '_', $target);
         foreach ($headers as $k => $v) {
-            if (!is_string($k) || strtolower($k) !== $target) {
+            if (!is_string($k)) {
+                continue;
+            }
+            $norm = strtolower($k);
+            if ($norm !== $target && $norm !== $serverTarget) {
                 continue;
             }
             if (is_array($v)) {
@@ -77,7 +85,14 @@ final class Webhook
         $webhookId = self::getHeader($headers, self::ID_HEADER);
         $webhookTs = self::getHeader($headers, self::TIMESTAMP_HEADER);
         $webhookSig = self::getHeader($headers, self::SIGNATURE_HEADER);
-        if ($webhookId === '' || $webhookTs === '' || $webhookSig === '') {
+        if (
+            $webhookId === ''
+            || strlen($webhookId) > self::MAX_WEBHOOK_ID_LENGTH
+            || preg_match('/[\x00-\x20\x7f]/', $webhookId) === 1
+            || $webhookTs === ''
+            || $webhookSig === ''
+            || strlen($webhookSig) > self::MAX_SIGNATURE_HEADER_LENGTH
+        ) {
             return false;
         }
         if (!ctype_digit($webhookTs)) {
@@ -101,12 +116,15 @@ final class Webhook
             }
             $ver = substr($part, 0, $comma);
             $b64 = substr($part, $comma + 1);
-            if ($ver !== 'v1' || count($signatures) >= 5) {
+            if ($ver !== 'v1') {
                 continue;
             }
             $decoded = self::decodeBase64Strict($b64);
             if ($decoded !== null && strlen($decoded) === 32) {
                 $signatures[] = $decoded;
+                if (count($signatures) >= 5) {
+                    break;
+                }
             }
         }
 
@@ -141,8 +159,12 @@ final class Webhook
         if (!self::verifySignature($rawBody, $headers, $webhookSecret, $toleranceSeconds, $nowSec)) {
             throw new SporkApiException(401, 'invalid_webhook_signature', 'Invalid or expired Standard Webhooks signature.');
         }
+        $trimmed = ltrim($rawBody);
+        if ($trimmed === '' || $trimmed[0] !== '{') {
+            throw new SporkApiException(400, 'invalid_webhook_payload', 'Webhook payload must be a JSON object.');
+        }
         $decoded = json_decode($rawBody, true);
-        if (!is_array($decoded)) {
+        if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
             throw new SporkApiException(400, 'invalid_webhook_payload', 'Webhook payload is not valid JSON.');
         }
 

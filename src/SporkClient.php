@@ -9,7 +9,7 @@ use RuntimeException;
 
 final class SporkClient implements SporkClientInterface
 {
-    public const SDK_VERSION = '0.1.0';
+    public const SDK_VERSION = '0.2.0';
     private const SDK_HEADER = 'spork-php/' . self::SDK_VERSION;
 
     private const IDEMPOTENT_TOOL_PATHS = [
@@ -36,7 +36,7 @@ final class SporkClient implements SporkClientInterface
      * @param callable(string, string, array<string, string>, ?string, float): array{status: int, headers: array<string, string>, body: string}|null $transport
      */
     public function __construct(
-        ?string $apiKey = null,
+        #[\SensitiveParameter] ?string $apiKey = null,
         string $baseUrl = Constants::DEFAULT_BASE_URL,
         float $timeoutSeconds = 60.0,
         int $maxRetries = 2,
@@ -67,6 +67,20 @@ final class SporkClient implements SporkClientInterface
         $this->maxRetries = max(0, min(5, $maxRetries));
         $this->autoIdempotencyKey = $autoIdempotencyKey;
         $this->transport = $transport ?? [$this, 'curlTransport'];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'apiKey' => '[REDACTED]',
+            'baseUrl' => $this->baseUrl,
+            'timeoutSeconds' => $this->timeoutSeconds,
+            'maxRetries' => $this->maxRetries,
+            'autoIdempotencyKey' => $this->autoIdempotencyKey,
+        ];
     }
 
     public static function newIdempotencyKey(): string
