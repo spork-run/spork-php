@@ -9,7 +9,7 @@ use RuntimeException;
 
 final class SporkClient implements SporkClientInterface
 {
-    public const SDK_VERSION = '0.2.0';
+    public const SDK_VERSION = '0.3.0';
     private const SDK_HEADER = 'spork-php/' . self::SDK_VERSION;
 
     private const IDEMPOTENT_TOOL_PATHS = [
