@@ -246,7 +246,7 @@ final class SporkClientTest extends TestCase
         $rawKey = random_bytes(32);
         $secret = 'whsec_' . base64_encode($rawKey);
         $id = 'dlv_0123456789abcdef01234567';
-        $body = '{"event":"job.succeeded","job_id":"job_1","title":"Café 日本語 🚀"}';
+        $body = '{"id":"dlv_evt_1","event":"job.succeeded","timestamp":"2025-10-09T08:53:20.000Z","data":{"job_id":"job_1","title":"Café 日本語 🚀"}}';
         $ts = 1760000000;
         $sig = base64_encode(hash_hmac('sha256', "{$id}.{$ts}.{$body}", $rawKey, true));
         $oldSig = base64_encode(random_bytes(32));
@@ -279,7 +279,7 @@ final class SporkClientTest extends TestCase
             $this->assertFalse(Webhook::verifySignature($body, $mkHeaders($header), $secret, 300, $ts + 5));
         }
         $evt = Webhook::parseEvent($body, $mkHeaders("v1,{$sig}"), $secret, 300, $ts);
-        $this->assertSame('job_1', $evt['job_id']);
+        $this->assertSame('job_1', $evt['data']['job_id']);
         $this->assertFalse(Webhook::verifySignature($body, $mkHeaders("v1,{$sig}"), null, 300, $ts));
     }
 
