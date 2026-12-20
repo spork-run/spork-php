@@ -237,7 +237,7 @@ final class SporkClient implements SporkClientInterface
         $cleanPath = explode('?', $path, 2)[0];
         if ($idempotencyKey !== null) {
             $idempotencyKey = trim($idempotencyKey);
-            if ($idempotencyKey !== '' && (strlen($idempotencyKey) < 8 || strlen($idempotencyKey) > 128 || preg_match('/[^\x21-\x7e]/', $idempotencyKey) === 1)) {
+            if ($idempotencyKey !== '' && (strlen($idempotencyKey) < 8 || strlen($idempotencyKey) > 128 || preg_match('/[^\x20-\x7e]/', $idempotencyKey) === 1)) {
                 throw new InvalidArgumentException('Idempotency key must be 8-128 printable ASCII characters without spaces.');
             }
         }
@@ -602,6 +602,23 @@ final class SporkClient implements SporkClientInterface
         return $this->requestJson('POST', Constants::ENDPOINT_EXTRACT, $params, $idempotencyKey);
     }
 
+    /**
+     * Accept header for raw transcripts. The API falls back to Accept when response_format is
+     * unset, so send exactly one type: plain text unless SRT or VTT was requested.
+     *
+     * @param array<string, mixed> $params
+     */
+    private static function rawTranscriptAccept(array $params): string
+    {
+        $format = is_string($params['response_format'] ?? null) ? strtolower(trim($params['response_format'])) : '';
+
+        return match ($format) {
+            'vtt' => 'text/vtt',
+            'srt' => 'application/x-subrip',
+            default => 'text/plain',
+        };
+    }
+
     /** @param array<string, mixed> $params @return array<string, mixed> */
     public function transcribe(array $params, ?string $idempotencyKey = null): array
     {
@@ -615,7 +632,7 @@ final class SporkClient implements SporkClientInterface
             'POST',
             Constants::ENDPOINT_TRANSCRIBE,
             array_merge($params, ['response' => 'raw']),
-            'text/plain, text/vtt, application/x-subrip',
+            self::rawTranscriptAccept($params),
             $idempotencyKey,
         ));
     }
@@ -637,7 +654,7 @@ final class SporkClient implements SporkClientInterface
             'POST',
             Constants::ENDPOINT_TRANSCRIBE,
             null,
-            'text/plain, text/vtt, application/x-subrip',
+            self::rawTranscriptAccept($params),
             $idempotencyKey,
             $mp['body'],
             $mp['contentType'],

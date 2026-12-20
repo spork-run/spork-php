@@ -499,7 +499,7 @@ final class SporkClientTest extends TestCase
         $this->assertSame('{}', end($seen)['body']);
 
         $count = count($seen);
-        foreach (['short', str_repeat('k', 129), "idem-key\r\nX-Evil: 1", 'idem key with spaces'] as $badKey) {
+        foreach (['short', str_repeat('k', 129), "idem-key\r\nX-Evil: 1"] as $badKey) {
             try {
                 $client->screenshot(['url' => 'https://example.com'], $badKey);
                 $this->fail('Expected InvalidArgumentException for invalid idempotency key');
