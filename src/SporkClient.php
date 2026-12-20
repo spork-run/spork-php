@@ -113,19 +113,8 @@ final class SporkClient implements SporkClientInterface
         string $mode,
     ): array {
         $boundary = 'spork-' . bin2hex(random_bytes(16));
-        $safeName = str_replace(['"', "\r", "\n"], '', $filename);
-        if ($safeName === '') {
-            $safeName = 'upload';
-        }
-        $safeCt = str_replace(["\r", "\n"], '', $fileContentType);
-        if ($safeCt === '') {
-            $safeCt = 'application/octet-stream';
-        }
         $parts = [];
-        $parts[] = "--{$boundary}\r\n"
-            . "Content-Disposition: form-data; name=\"{$fileField}\"; filename=\"{$safeName}\"\r\n"
-            . "Content-Type: {$safeCt}\r\n\r\n"
-            . $fileBytes . "\r\n";
+        $parts[] = self::multipartFilePart($boundary, $fileField, $fileBytes, $filename, $fileContentType);
 
         $merged = array_merge($fields, ['response' => $mode]);
         foreach ($merged as $k => $v) {
@@ -133,6 +122,10 @@ final class SporkClient implements SporkClientInterface
                 continue;
             }
             $safeKey = str_replace(['"', "\r", "\n"], '', (string) $k);
+            if ($v instanceof FileUpload) {
+                $parts[] = self::multipartFilePart($boundary, $safeKey, $v->data, $v->filename, $v->contentType);
+                continue;
+            }
             if (is_bool($v)) {
                 $val = $v ? 'true' : 'false';
             } elseif (is_array($v)) {
@@ -152,6 +145,23 @@ final class SporkClient implements SporkClientInterface
         ];
     }
 
+    private static function multipartFilePart(string $boundary, string $field, string $bytes, string $filename, string $contentType): string
+    {
+        $safeName = str_replace(['"', "\r", "\n"], '', $filename);
+        if ($safeName === '') {
+            $safeName = 'upload';
+        }
+        $safeCt = str_replace(["\r", "\n"], '', $contentType);
+        if ($safeCt === '') {
+            $safeCt = 'application/octet-stream';
+        }
+
+        return "--{$boundary}\r\n"
+            . "Content-Disposition: form-data; name=\"{$field}\"; filename=\"{$safeName}\"\r\n"
+            . "Content-Type: {$safeCt}\r\n\r\n"
+            . $bytes . "\r\n";
+    }
+
     /**
      * @param array<string, string> $headers
      * @return array{status: int, headers: array<string, string>, body: string}
@@ -165,7 +175,7 @@ final class SporkClient implements SporkClientInterface
     ): array {
         $ch = curl_init($url);
         if ($ch === false) {
-            throw new RuntimeException('Failed to initialize cURL.');
+            throw new SporkTransportException('Failed to initialize cURL.');
         }
 
         $respHeaders = [];
@@ -225,6 +235,19 @@ final class SporkClient implements SporkClientInterface
         ?string $contentType = null,
     ): array {
         $cleanPath = explode('?', $path, 2)[0];
+        if ($idempotencyKey !== null) {
+            $idempotencyKey = trim($idempotencyKey);
+            if ($idempotencyKey !== '' && (strlen($idempotencyKey) < 8 || strlen($idempotencyKey) > 128 || preg_match('/[^\x21-\x7e]/', $idempotencyKey) === 1)) {
+                throw new InvalidArgumentException('Idempotency key must be 8-128 printable ASCII characters without spaces.');
+            }
+        }
+        if ($payload !== null) {
+            foreach ($payload as $v) {
+                if ($v instanceof FileUpload) {
+                    throw new InvalidArgumentException('FileUpload values are only supported by the multipart *File methods.');
+                }
+            }
+        }
         if (($idempotencyKey === null || $idempotencyKey === '') && $this->autoIdempotencyKey && $method === 'POST' && isset(self::IDEMPOTENT_TOOL_PATHS[$cleanPath])) {
             $idempotencyKey = self::newIdempotencyKey();
         }
@@ -242,7 +265,8 @@ final class SporkClient implements SporkClientInterface
             }
         } elseif ($payload !== null) {
             $headers['Content-Type'] = 'application/json';
-            $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
+            // An empty PHP array would encode as a JSON list (`[]`); request bodies are always objects.
+            $encoded = $payload === [] ? '{}' : json_encode($payload, JSON_THROW_ON_ERROR);
         }
         if ($idempotencyKey !== null && $idempotencyKey !== '') {
             $headers['Idempotency-Key'] = $idempotencyKey;
@@ -328,7 +352,8 @@ final class SporkClient implements SporkClientInterface
             is_string($decoded['message'] ?? null) ? $decoded['message'] : 'Spork API error (HTTP ' . $status . ')',
             $headers['x-request-id'] ?? null,
             $decoded,
-            self::parseRetryAfter($headers['retry-after'] ?? null),
+            self::parseRetryAfter($headers['retry-after'] ?? null)
+                ?? (is_int($decoded['retry_after_seconds'] ?? null) && $decoded['retry_after_seconds'] >= 0 ? $decoded['retry_after_seconds'] : null),
             $res['body'] !== '' ? substr($res['body'], 0, 2000) : null,
         );
     }
@@ -368,6 +393,8 @@ final class SporkClient implements SporkClientInterface
             jobId: $headers['x-job-id'] ?? null,
             creditsCharged: ctype_digit($creditsRaw) ? (int) $creditsRaw : 0,
             resultUrl: ($resultUrl !== null && $resultUrl !== '') ? $resultUrl : null,
+            creditsRemaining: self::parseIntHeader($headers['x-credits-remaining'] ?? null),
+            requestId: $headers['x-request-id'] ?? null,
         );
     }
 
@@ -387,7 +414,22 @@ final class SporkClient implements SporkClientInterface
             contentType: $headers['content-type'] ?? 'text/plain; charset=utf-8',
             jobId: $headers['x-job-id'] ?? null,
             creditsCharged: ctype_digit($creditsRaw) ? (int) $creditsRaw : 0,
+            creditsRemaining: self::parseIntHeader($headers['x-credits-remaining'] ?? null),
+            requestId: $headers['x-request-id'] ?? null,
         );
+    }
+
+    private static function parseIntHeader(?string $value): ?int
+    {
+        if ($value === null) {
+            return null;
+        }
+        $trimmed = trim($value);
+        if (preg_match('/^-?\d{1,15}$/', $trimmed) !== 1) {
+            return null;
+        }
+
+        return (int) $trimmed;
     }
 
     /**

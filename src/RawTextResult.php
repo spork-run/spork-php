@@ -11,5 +11,7 @@ final class RawTextResult
         public readonly string $contentType,
         public readonly ?string $jobId,
         public readonly int $creditsCharged,
+        public readonly ?int $creditsRemaining = null,
+        public readonly ?string $requestId = null,
     ) {}
 }

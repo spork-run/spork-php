@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SporkRun\Tests;
 
 use PHPUnit\Framework\TestCase;
+use SporkRun\FileUpload;
 use SporkRun\SporkApiException;
 use SporkRun\SporkClient;
 use SporkRun\Webhook;
@@ -27,12 +28,12 @@ final class SporkClientTest extends TestCase
             }
         );
 
-        $res = $client->screenshot(['url' => 'https://example.com'], 'idem-1');
+        $res = $client->screenshot(['url' => 'https://example.com'], 'idem-key-1');
         $this->assertSame('job_1', $res['job_id']);
         $this->assertSame('POST', $captured['method']);
         $this->assertSame('https://api.spork.run/v1/screenshot', $captured['url']);
         $this->assertSame('Bearer spork_live_abc', $captured['headers']['Authorization']);
-        $this->assertSame('idem-1', $captured['headers']['Idempotency-Key']);
+        $this->assertSame('idem-key-1', $captured['headers']['Idempotency-Key']);
         $this->assertStringStartsWith('spork-php/', $captured['headers']['X-Spork-SDK']);
     }
 
@@ -449,5 +450,78 @@ final class SporkClientTest extends TestCase
         }
         $debugClient = new SporkClient(apiKey: 'spork_live_never_leak_php');
         $this->assertSame('[REDACTED]', $debugClient->__debugInfo()['apiKey']);
+    }
+
+    public function testExtraFileFieldsHeadersIdempotencyValidationAndEmptyBody(): void
+    {
+        $seen = [];
+        $client = new SporkClient(
+            apiKey: 'spork_live_abc',
+            maxRetries: 0,
+            transport: static function (string $method, string $url, array $headers, ?string $body) use (&$seen): array {
+                $seen[] = ['url' => $url, 'headers' => $headers, 'body' => $body];
+                if (str_ends_with($url, '/v1/bg-remove')) {
+                    return [
+                        'status' => 200,
+                        'headers' => ['Content-Type' => 'image/png', 'X-Job-Id' => 'job_bg', 'X-Credits-Charged' => '1', 'X-Credits-Remaining' => '997', 'X-Request-Id' => 'req_bg'],
+                        'body' => 'PNG',
+                    ];
+                }
+                if (str_ends_with($url, '/v1/transcribe')) {
+                    return [
+                        'status' => 200,
+                        'headers' => ['content-type' => 'text/plain', 'x-job-id' => 'job_txt', 'x-credits-charged' => '2', 'x-credits-remaining' => 'n/a'],
+                        'body' => 'hello',
+                    ];
+                }
+                if (str_ends_with($url, '/v1/webhooks/secret/rotate')) {
+                    return ['status' => 200, 'headers' => [], 'body' => '{"webhook_signing_secret":"whsec_x","rotated":true}'];
+                }
+
+                return ['status' => 429, 'headers' => [], 'body' => '{"error":"concurrency_limit_exceeded","message":"Busy","retry_after_seconds":7}'];
+            }
+        );
+
+        $bin = $client->removeBackgroundFileBinary('FGDATA', 'fg.png', ['bg_image_file' => new FileUpload('BGDATA', 'bg.jpg', 'image/jpeg')], 'image/png');
+        $this->assertSame('PNG', $bin->data);
+        $this->assertSame(997, $bin->creditsRemaining);
+        $this->assertSame('req_bg', $bin->requestId);
+        $this->assertStringContainsString('name="image_file"; filename="fg.png"', $seen[0]['body']);
+        $this->assertStringContainsString("name=\"bg_image_file\"; filename=\"bg.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nBGDATA\r\n", $seen[0]['body']);
+
+        $raw = $client->transcribeRaw(['audio_url' => 'https://example.com/a.mp3', 'response_format' => 'text']);
+        $this->assertSame(2, $raw->creditsCharged);
+        $this->assertNull($raw->creditsRemaining);
+        $this->assertNull($raw->requestId);
+
+        $rotated = $client->rotateWebhookSecret();
+        $this->assertTrue($rotated['rotated']);
+        $this->assertSame('{}', end($seen)['body']);
+
+        $count = count($seen);
+        foreach (['short', str_repeat('k', 129), "idem-key\r\nX-Evil: 1", 'idem key with spaces'] as $badKey) {
+            try {
+                $client->screenshot(['url' => 'https://example.com'], $badKey);
+                $this->fail('Expected InvalidArgumentException for invalid idempotency key');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('Idempotency key', $e->getMessage());
+            }
+        }
+        try {
+            $client->screenshot(['url' => 'https://example.com', 'image_file' => new FileUpload('X')]);
+            $this->fail('Expected InvalidArgumentException for FileUpload in a JSON payload');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('FileUpload', $e->getMessage());
+        }
+        $this->assertCount($count, $seen);
+
+        try {
+            $client->screenshot(['url' => 'https://example.com'], '  idem-key-trimmed  ');
+            $this->fail('Expected 429 SporkApiException');
+        } catch (SporkApiException $e) {
+            $this->assertSame(7, $e->retryAfterSeconds);
+            $this->assertTrue($e->isRateLimited());
+        }
+        $this->assertSame('idem-key-trimmed', end($seen)['headers']['Idempotency-Key']);
     }
 }

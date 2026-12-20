@@ -62,7 +62,9 @@ file_put_contents('invoice.pdf', $pdf->data);
 ## File Uploads, Raw Captions & Error Helpers
 
 - **Multipart uploads**: `removeBackgroundFile`, `removeBackgroundFileBinary`, `imageTransformFile`, `imageTransformFileBinary`, `transcribeFile`, `transcribeFileRaw`.
+- **Second file part**: pass a `FileUpload` in `$params`, e.g. `['bg_image_file' => new FileUpload($bytes, 'bg.jpg', 'image/jpeg')]` for `removeBackgroundFile*` or `['watermark_file' => ...]` for `imageTransformFile*`.
 - **Raw captions**: `transcribeRaw` and `transcribeFileRaw` return `RawTextResult`.
+- **Response headers**: `BinaryResult` and `RawTextResult` expose `jobId`, `creditsCharged`, `creditsRemaining` (`X-Credits-Remaining`) and `requestId` (`X-Request-Id`).
 - **Exception hierarchy**: `SporkException` base class, `SporkTransportException` for cURL/network failures, and `SporkApiException` with `isRetryable()`, `isRateLimited()`, `isInsufficientCredits()`, and `$rawBody`.
 
 ## Verify Webhook Signatures

@@ -12,6 +12,8 @@ final class BinaryResult
         public readonly ?string $jobId,
         public readonly int $creditsCharged,
         public readonly ?string $resultUrl,
+        public readonly ?int $creditsRemaining = null,
+        public readonly ?string $requestId = null,
     ) {
     }
 }
