@@ -7,6 +7,7 @@ require __DIR__ . '/../vendor/autoload.php';
 use SporkRun\Constants;
 use SporkRun\SporkApiException;
 use SporkRun\SporkClient;
+use SporkRun\Webhook;
 
 $tinyPng = base64_decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGP4/8gLK2IYWhIAZDKKwbLgKiQAAAAASUVORK5CYII=',
@@ -87,14 +88,64 @@ if (substr($webp->data, 0, 4) !== 'RIFF' || substr($webp->data, 8, 4) !== 'WEBP'
 }
 echo '6. imageTransformFileBinary (live multipart -> WebP): bytes=' . strlen($webp->data) . " job_id={$webp->jobId}\n";
 
-$shot = $spork->screenshot([
+$webhookPublicUrl = trim((string) (getenv('SPORK_WEBHOOK_PUBLIC_URL') ?: ''));
+$webhookCaptureFile = trim((string) (getenv('SPORK_WEBHOOK_CAPTURE_FILE') ?: ''));
+$webhookSecret = trim((string) (getenv('SPORK_WEBHOOK_SECRET') ?: ''));
+
+$shotParams = [
     'url' => 'https://example.com',
     'viewport_preset' => Constants::VIEWPORT_PRESET_DESKTOP,
-]);
+];
+if ($webhookPublicUrl !== '' && $webhookCaptureFile !== '') {
+    if (file_exists($webhookCaptureFile)) {
+        @unlink($webhookCaptureFile);
+    }
+    $shotParams['webhook_url'] = $webhookPublicUrl;
+}
+$shot = $spork->screenshot($shotParams);
 if (empty($shot['url'])) {
     throw new RuntimeException('Missing screenshot url');
 }
 echo "7. screenshot: job_id={$shot['job_id']} bytes={$shot['output_bytes']}\n";
+
+if ($webhookPublicUrl !== '' && $webhookCaptureFile !== '') {
+    $capturedJson = null;
+    for ($i = 0; $i < 60; $i++) {
+        if (file_exists($webhookCaptureFile)) {
+            $rawFile = file_get_contents($webhookCaptureFile);
+            if (is_string($rawFile) && $rawFile !== '') {
+                $capturedJson = json_decode($rawFile, true);
+                if (is_array($capturedJson)) {
+                    break;
+                }
+            }
+        }
+        usleep(250_000);
+    }
+    if (!is_array($capturedJson)) {
+        throw new RuntimeException('Timed out waiting for live webhook POST');
+    }
+    $rawBody = (string) ($capturedJson['raw_body'] ?? '');
+    /** @var array<string, string> $headers */
+    $headers = is_array($capturedJson['headers'] ?? null) ? $capturedJson['headers'] : [];
+    $lowerHeaders = array_change_key_case($headers, CASE_LOWER);
+    if (isset($lowerHeaders['x-spork-signature']) || isset($lowerHeaders['http_x_spork_signature'])) {
+        throw new RuntimeException('Legacy X-Spork-Signature must not be sent');
+    }
+    $whId = $lowerHeaders['webhook-id'] ?? $lowerHeaders['http_webhook_id'] ?? '';
+    $whTs = $lowerHeaders['webhook-timestamp'] ?? $lowerHeaders['http_webhook_timestamp'] ?? '';
+    $whSig = $lowerHeaders['webhook-signature'] ?? $lowerHeaders['http_webhook_signature'] ?? '';
+    if ($whId === '' || !ctype_digit($whTs) || preg_match('/^v1,[A-Za-z0-9+\/]{43}=$/', $whSig) !== 1) {
+        throw new RuntimeException("Unexpected Standard Webhooks headers: id={$whId} ts={$whTs} sig={$whSig}");
+    }
+    $evt = $webhookSecret !== ''
+        ? Webhook::parseEvent($rawBody, $headers, $webhookSecret)
+        : json_decode($rawBody, true);
+    if (!is_array($evt) || ($evt['event'] ?? null) !== 'job.succeeded' || ($evt['id'] ?? null) !== $whId || ($evt['data']['job_id'] ?? null) !== $shot['job_id']) {
+        throw new RuntimeException('Unexpected live webhook payload: ' . $rawBody);
+    }
+    echo "7b. live Standard Webhooks delivery verified: webhook_id={$whId} job_id={$shot['job_id']}\n";
+}
 
 $purged = $spork->deleteJob($shot['job_id']);
 if (($purged['purged'] ?? false) !== true) {

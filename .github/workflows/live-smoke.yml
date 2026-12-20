@@ -37,8 +37,69 @@ jobs:
           extensions: curl, json
       - if: steps.check.outputs.skip == 'false'
         run: composer install --no-dev --no-interaction --prefer-dist
-      - name: Run live smoke against api.spork.run
+      - name: Run live smoke against api.spork.run (including live Standard Webhooks via Quick Tunnel)
         if: steps.check.outputs.skip == 'false'
         env:
           SPORK_API_KEY: ${{ secrets.SPORK_CI_API_KEY }}
-        run: php examples/smoke.php
+          SPORK_WEBHOOK_SECRET: ${{ secrets.SPORK_CI_WEBHOOK_SECRET }}
+        run: |
+          set -euo pipefail
+          cat <<'PHP' > /tmp/spork_wh_router.php
+          <?php
+          $uri = $_SERVER['REQUEST_URI'] ?? '';
+          if ($uri === '/health') {
+              http_response_code(200);
+              echo 'ok';
+              exit;
+          }
+          if ($uri === '/webhook' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+              $raw = file_get_contents('php://input') ?: '';
+              $headers = [];
+              foreach ($_SERVER as $k => $v) {
+                  if (str_starts_with($k, 'HTTP_') && is_string($v)) {
+                      $headers[$k] = $v;
+                  }
+              }
+              file_put_contents('/tmp/spork_wh_capture.json.tmp', json_encode(['raw_body' => $raw, 'headers' => $headers]));
+              rename('/tmp/spork_wh_capture.json.tmp', '/tmp/spork_wh_capture.json');
+              http_response_code(200);
+              header('Content-Type: application/json');
+              echo '{"ok":true}';
+              exit;
+          }
+          http_response_code(404);
+          PHP
+          php -S 127.0.0.1:18787 /tmp/spork_wh_router.php > /tmp/php-wh.log 2>&1 &
+          PHP_PID=$!
+
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+          /tmp/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:18787 > /tmp/cf-tunnel.log 2>&1 &
+          CF_PID=$!
+          trap 'kill "$CF_PID" "$PHP_PID" 2>/dev/null || true' EXIT
+
+          TUNNEL_URL=""
+          for _ in $(seq 1 25); do
+            TUNNEL_URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf-tunnel.log | head -n1 || true)
+            if [ -n "$TUNNEL_URL" ]; then break; fi
+            sleep 1
+          done
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "::error::Failed to obtain Cloudflare Quick Tunnel URL"
+            cat /tmp/cf-tunnel.log
+            exit 1
+          fi
+          READY=0
+          for _ in $(seq 1 25); do
+            if [ "$(curl -fsS --max-time 3 "${TUNNEL_URL}/health" 2>/dev/null || true)" = "ok" ]; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "::error::Quick Tunnel did not become reachable at ${TUNNEL_URL}/health"
+            exit 1
+          fi
+          echo "Ephemeral Quick Tunnel ready: $TUNNEL_URL"
+          SPORK_WEBHOOK_CAPTURE_FILE=/tmp/spork_wh_capture.json SPORK_WEBHOOK_PUBLIC_URL="${TUNNEL_URL}/webhook" php examples/smoke.php
