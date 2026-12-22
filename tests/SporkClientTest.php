@@ -463,7 +463,7 @@ final class SporkClientTest extends TestCase
                 if (str_ends_with($url, '/v1/bg-remove')) {
                     return [
                         'status' => 200,
-                        'headers' => ['Content-Type' => 'image/png', 'X-Job-Id' => 'job_bg', 'X-Credits-Charged' => '1', 'X-Credits-Remaining' => '997', 'X-Request-Id' => 'req_bg'],
+                        'headers' => ['Content-Type' => 'image/png', 'X-Job-Id' => 'job_bg', 'X-Credits-Charged' => '1', 'X-Credits-Remaining' => '997', 'X-Request-Id' => 'req_bg', 'X-Partial-Load' => 'true'],
                         'body' => 'PNG',
                     ];
                 }
@@ -486,6 +486,7 @@ final class SporkClientTest extends TestCase
         $this->assertSame('PNG', $bin->data);
         $this->assertSame(997, $bin->creditsRemaining);
         $this->assertSame('req_bg', $bin->requestId);
+        $this->assertTrue($bin->partialLoad);
         $this->assertStringContainsString('name="image_file"; filename="fg.png"', $seen[0]['body']);
         $this->assertStringContainsString("name=\"bg_image_file\"; filename=\"bg.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nBGDATA\r\n", $seen[0]['body']);
 

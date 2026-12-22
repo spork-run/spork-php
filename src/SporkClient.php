@@ -395,6 +395,7 @@ final class SporkClient implements SporkClientInterface
             resultUrl: ($resultUrl !== null && $resultUrl !== '') ? $resultUrl : null,
             creditsRemaining: self::parseIntHeader($headers['x-credits-remaining'] ?? null),
             requestId: $headers['x-request-id'] ?? null,
+            partialLoad: strtolower($headers['x-partial-load'] ?? '') === 'true',
         );
     }
 
