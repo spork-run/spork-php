@@ -9,7 +9,7 @@ use RuntimeException;
 
 final class SporkClient implements SporkClientInterface
 {
-    public const SDK_VERSION = '0.3.0';
+    public const SDK_VERSION = '0.4.0';
     private const SDK_HEADER = 'spork-php/' . self::SDK_VERSION;
 
     private const IDEMPOTENT_TOOL_PATHS = [
@@ -395,6 +395,7 @@ final class SporkClient implements SporkClientInterface
             resultUrl: ($resultUrl !== null && $resultUrl !== '') ? $resultUrl : null,
             creditsRemaining: self::parseIntHeader($headers['x-credits-remaining'] ?? null),
             requestId: $headers['x-request-id'] ?? null,
+            partialLoad: strtolower($headers['x-partial-load'] ?? '') === 'true',
         );
     }
 
